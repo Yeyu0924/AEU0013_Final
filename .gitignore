@@ -1,7 +1,17 @@
+# 編譯產物與本機存檔
+*.exe
+/raylib.dll
+*.o
+*.obj
+*.out
+build/
+save.dat
+settings.cfg
+
+# 系統與編輯器雜檔
 .DS_Store
 Thumbs.db
 desktop.ini
-.vscode/*
-!.vscode/settings.json
 *.log
-node_modules/
+.vscode/*
+!.vscode/c_cpp_properties.json
