@@ -1,15 +1,15 @@
 #include "raylib.h"
 #include "core/Types.hpp"
+#include "engine/SelfTest.hpp"
 
 #include <iostream>
 #include <string>
 
 int main(int argc, char* argv[]) {
-    // 支援命令列直接跑演算法單元測試（Phase 4 串接 SelfTest）
+    // 支援命令列直接執行核心模組自測。
     if (argc > 1 && std::string(argv[1]) == "--test") {
-        std::cout << "[OK] Protocol Zero v" << pz::kVersion
-                  << " CLI test hook ready." << std::endl;
-        return 0;
+        std::cout << "[TEST] Protocol Zero v" << pz::kVersion << std::endl;
+        return pz::RunSelfTests();
     }
 
     constexpr int kScreenWidth = 1280;

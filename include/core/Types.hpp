@@ -60,6 +60,26 @@ enum class StatusType {
     Evade        // 煙霧閃避
 };
 
+enum class PerkEffect {
+    MaxHp,
+    MaxArmor,
+    BonusDamage,
+    CritChance,
+    MaxAmmo,
+    FirstTurnDraw,
+    StartingMoney,
+    HealingBonus,
+    ArmorOnCombatStart,
+    DrawOnEliteWin
+};
+
+enum class ConsumableEffect {
+    Heal,
+    RestoreArmor,
+    DamageAllEnemies,
+    StunAllEnemies
+};
+
 enum class SoundEvent {
     UiClick,
     CardDraw,
@@ -79,6 +99,35 @@ struct StatusEffect {
     StatusType type = StatusType::Bleed;
     int stacks = 0;
     int duration = 0;
+};
+
+struct ClassDef {
+    ClassId id = ClassId::Assault;
+    std::string name;
+    std::string description;
+    int initialHp = 80;
+    int initialArmor = 10;
+    std::string initialWeaponId;
+    std::vector<std::string> starterCardIds;
+};
+
+struct CardUpgrade {
+    bool available = true;
+    int apCostDelta = 0;
+    int ammoCostDelta = 0;
+    int damageDelta = 0;
+    int hitsDelta = 0;
+    int armorGainDelta = 0;
+    int drawCardsDelta = 0;
+    int apGainDelta = 0;
+    int healingDelta = 0;
+    int statusStacksDelta = 0;
+    int statusDurationDelta = 0;
+    bool reloadFullOnUpgrade = false;
+    bool ignoreArmorOnUpgrade = false;
+    bool guaranteedCritOnUpgrade = false;
+    bool exhaustOnUpgrade = false;
+    std::string description;
 };
 
 struct CardDef {
@@ -102,6 +151,9 @@ struct CardDef {
     int statusDuration = 0;
     int price = 60;
     bool isRare = false;
+    int healing = 0;
+    int statusStacks = 0;
+    CardUpgrade upgrade;
 };
 
 struct CardInstance {
@@ -143,12 +195,16 @@ struct ConsumableDef {
     std::string name;
     std::string description;
     int price = 50;
+    ConsumableEffect effect = ConsumableEffect::Heal;
+    int magnitude = 0;
 };
 
 struct PerkDef {
     std::string id;
     std::string name;
     std::string description;
+    PerkEffect effect = PerkEffect::MaxHp;
+    int magnitude = 0;
 };
 
 struct EventOption {
@@ -206,7 +262,7 @@ struct MapNode {
 };
 
 struct DagMapData {
-    int layerCount = 8;
+    int layerCount = 9;
     std::vector<MapNode> nodes;
     int currentNodeId = -1;
 };
