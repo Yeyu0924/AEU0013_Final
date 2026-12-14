@@ -12,6 +12,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <string>
 #include <utility>
@@ -102,27 +103,32 @@ void App::HandleInput() {
 }
 
 void App::Draw() {
-    switch (state_.screen) {
-        case ScreenState::Title:
-            DrawMainMenu();
-            break;
-        case ScreenState::Map:
-            DrawMapScreen();
-            break;
-        case ScreenState::Combat:
-            DrawCombatPlaceholder();
-            break;
-        case ScreenState::Victory:
-            DrawHud();
-            DrawResultScreen(true);
-            break;
-        case ScreenState::GameOver:
-            DrawHud();
-            DrawResultScreen(false);
-            break;
+    const bool modalWasOpen = modals_.IsOpen();
+    if (modalWasOpen) {
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(Theme::Background, 0.72f));
+    } else {
+        switch (state_.screen) {
+            case ScreenState::Title:
+                DrawMainMenu();
+                break;
+            case ScreenState::Map:
+                DrawMapScreen();
+                break;
+            case ScreenState::Combat:
+                DrawCombatPlaceholder();
+                break;
+            case ScreenState::Victory:
+                DrawHud();
+                DrawResultScreen(true);
+                break;
+            case ScreenState::GameOver:
+                DrawHud();
+                DrawResultScreen(false);
+                break;
+        }
     }
 
-    if (deckOverlay_ || equipmentOverlay_) DrawQuickViewOverlay();
+    if (modalWasOpen) HandleModalAction(modals_.Draw(state_));
     DrawDebugOverlays();
 
     if (!notice_.empty() && GetTime() < noticeUntil_) {
@@ -239,12 +245,10 @@ void App::DrawHud() {
     const float equipmentX = saveX - 100.0f;
     const float deckX = equipmentX - 114.0f;
     if (DrawButton({deckX, 20.0f, 106.0f, 44.0f}, u8"牌組檢視")) {
-        deckOverlay_ = true;
-        equipmentOverlay_ = false;
+        modals_.OpenDeck();
     }
     if (DrawButton({equipmentX, 20.0f, 92.0f, 44.0f}, u8"裝備欄")) {
-        equipmentOverlay_ = true;
-        deckOverlay_ = false;
+        modals_.OpenEquipment();
     }
     if (DrawButton({saveX, 20.0f, 204.0f, 44.0f}, u8"儲存並回主畫面")) {
         SaveAndReturnToMenu();
@@ -254,7 +258,7 @@ void App::DrawHud() {
 void App::DrawMapScreen() {
     DrawHud();
     const int selectedNodeId = DrawMapView(state_.map);
-    if (!nodeOverlay_ && selectedNodeId >= 0) {
+    if (!modals_.IsOpen() && selectedNodeId >= 0) {
         MapNode* current = FindMapNode(state_.map, state_.map.currentNodeId);
         MapNode* selected = FindMapNode(state_.map, selectedNodeId);
         const bool linked = current != nullptr && current->cleared &&
@@ -271,13 +275,12 @@ void App::DrawMapScreen() {
     }
 
     const MapNode* current = FindMapNode(state_.map, state_.map.currentNodeId);
-    if (current != nullptr && !current->cleared && !nodeOverlay_) {
+    if (current != nullptr && !current->cleared && !modals_.IsOpen()) {
         if (DrawButton({static_cast<float>(GetScreenWidth()) - 238.0f, 103.0f, 204.0f, 42.0f},
                        u8"繼續目前節點")) {
             OpenCurrentNode();
         }
     }
-    if (nodeOverlay_) DrawNodePlaceholder();
 }
 
 void App::DrawCombatPlaceholder() {
@@ -295,44 +298,16 @@ void App::DrawCombatPlaceholder() {
     DrawLabel(NodeTypeName(type), {panel.x + 30.0f, panel.y + 77.0f}, 24.0f, Theme::Text);
     DrawLabel(u8"戰鬥介面由 CombatView 模組負責；目前為安全測試佔位畫面。",
               {panel.x + 30.0f, panel.y + 127.0f}, 17.0f, Theme::MutedText);
-    DrawLabel(u8"可完成測試遭遇、返回地圖稍後續行，或結束本次測試。",
+    DrawLabel(u8"模擬戰勝會開啟戰後卡牌與升級天賦彈窗。",
               {panel.x + 30.0f, panel.y + 159.0f}, 17.0f, Theme::MutedText);
-    if (DrawButton({panel.x + 30.0f, panel.y + 232.0f, 190.0f, 54.0f}, u8"完成測試戰鬥")) {
-        CompleteCurrentNode();
+    if (DrawButton({panel.x + 30.0f, panel.y + 232.0f, 190.0f, 54.0f}, u8"模擬戰勝")) {
+        SimulateCombatVictory();
     }
     if (DrawButton({panel.x + 235.0f, panel.y + 232.0f, 170.0f, 54.0f}, u8"返回地圖")) {
         state_.screen = ScreenState::Map;
         SetNotice(u8"目前節點尚未完成；可從地圖繼續此遭遇。", 4.0);
     }
     if (DrawButton({panel.x + 420.0f, panel.y + 232.0f, 190.0f, 54.0f}, u8"結束測試")) {
-        EndRun();
-    }
-}
-
-void App::DrawNodePlaceholder() {
-    const float width = static_cast<float>(GetScreenWidth());
-    const float height = static_cast<float>(GetScreenHeight());
-    DrawRectangle(0, 84, static_cast<int>(width), static_cast<int>(height - 84.0f),
-                  Fade(Theme::Background, 210.0f / 255.0f));
-    const Rectangle panel{width * 0.5f - 320.0f, height * 0.5f - 160.0f, 640.0f, 320.0f};
-    DrawPanel(panel, true);
-    const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
-    const NodeType type = node != nullptr ? node->type : NodeType::Event;
-    DrawLabel("NODE INTERACTION // PHASE 2 PLACEHOLDER",
-              {panel.x + 28.0f, panel.y + 26.0f}, 20.0f, Theme::Cyan);
-    DrawLabel(NodeTypeName(type), {panel.x + 28.0f, panel.y + 75.0f}, 26.0f, Theme::Text);
-    DrawLabel(u8"此互動模組由 Modals 分支負責；已安全記錄目前路線位置。",
-              {panel.x + 28.0f, panel.y + 127.0f}, 16.0f, Theme::MutedText);
-    DrawLabel(u8"繼續測試會完成此節點並解鎖下一段路線。",
-              {panel.x + 28.0f, panel.y + 158.0f}, 16.0f, Theme::MutedText);
-    if (DrawButton({panel.x + 30.0f, panel.y + 220.0f, 190.0f, 52.0f}, u8"完成並返回地圖")) {
-        CompleteCurrentNode();
-    }
-    if (DrawButton({panel.x + 242.0f, panel.y + 220.0f, 164.0f, 52.0f}, u8"稍後處理")) {
-        nodeOverlay_ = false;
-        SetNotice(u8"節點尚未完成；可從地圖繼續目前節點。", 4.0);
-    }
-    if (DrawButton({panel.x + 428.0f, panel.y + 220.0f, 180.0f, 52.0f}, u8"結束測試")) {
         EndRun();
     }
 }
@@ -358,62 +333,6 @@ void App::DrawResultScreen(bool victory) {
         EndRun();
         state_.screen = ScreenState::Title;
         RefreshContinueAvailability();
-    }
-}
-
-void App::DrawQuickViewOverlay() {
-    const float width = static_cast<float>(GetScreenWidth());
-    const float height = static_cast<float>(GetScreenHeight());
-    DrawRectangle(0, 0, static_cast<int>(width), static_cast<int>(height),
-                  Fade(Theme::Background, 220.0f / 255.0f));
-    const Rectangle panel{width * 0.5f - 350.0f, height * 0.5f - 245.0f, 700.0f, 490.0f};
-    DrawPanel(panel, true);
-
-    if (deckOverlay_) {
-        DrawLabel(u8"牌組檢視 // MASTER DECK", {panel.x + 28.0f, panel.y + 24.0f},
-                  24.0f, Theme::Cyan);
-        DrawLabel(TextFormat("TOTAL CARDS  %d", static_cast<int>(state_.player.masterDeck.size())),
-                  {panel.x + 30.0f, panel.y + 68.0f}, 16.0f, Theme::MutedText);
-        const std::size_t visibleCount = std::min<std::size_t>(state_.player.masterDeck.size(), 12U);
-        for (std::size_t index = 0; index < visibleCount; ++index) {
-            const CardInstance& instance = state_.player.masterDeck[index];
-            const CardDef* definition = GetCardDef(instance.cardId);
-            const std::string name = definition != nullptr ? definition->name : instance.cardId;
-            const std::string line = TextFormat("%02d  %s%s", static_cast<int>(index + 1U), name.c_str(),
-                                                instance.upgraded ? " +" : "");
-            DrawLabel(line, {panel.x + 34.0f, panel.y + 108.0f + static_cast<float>(index) * 26.0f},
-                      17.0f, Theme::Text);
-        }
-    } else {
-        DrawLabel(u8"裝備欄 // LOADOUT", {panel.x + 28.0f, panel.y + 24.0f},
-                  24.0f, Theme::Cyan);
-        const WeaponDef* weapon = GetWeaponDef(state_.player.weaponId);
-        const ArmorDef* armor = GetArmorDef(state_.player.armorId);
-        DrawLabel(std::string(u8"武器：") + (weapon != nullptr ? weapon->name : state_.player.weaponId),
-                  {panel.x + 34.0f, panel.y + 102.0f}, 19.0f, Theme::Text);
-        DrawLabel(std::string(u8"護甲：") + (armor != nullptr ? armor->name : state_.player.armorId),
-                  {panel.x + 34.0f, panel.y + 148.0f}, 19.0f, Theme::Text);
-        DrawLabel(TextFormat("AMMO CAPACITY  %d  |  ARMOR  %d/%d", state_.player.maxAmmo,
-                             state_.player.armor, state_.player.maxArmor),
-                  {panel.x + 34.0f, panel.y + 195.0f}, 16.0f, Theme::MutedText);
-        DrawLabel(u8"配件", {panel.x + 34.0f, panel.y + 250.0f}, 18.0f, Theme::Amber);
-        if (state_.player.accessoryIds.empty()) {
-            DrawLabel(u8"尚未裝備配件。", {panel.x + 34.0f, panel.y + 282.0f}, 16.0f, Theme::MutedText);
-        } else {
-            for (std::size_t index = 0; index < state_.player.accessoryIds.size(); ++index) {
-                const AccessoryDef* accessory = GetAccessoryDef(state_.player.accessoryIds[index]);
-                const std::string name = accessory != nullptr ? accessory->name : state_.player.accessoryIds[index];
-                DrawLabel(std::string("- ") + name,
-                          {panel.x + 34.0f, panel.y + 282.0f + static_cast<float>(index) * 25.0f},
-                          16.0f, Theme::Text);
-            }
-        }
-    }
-
-    if (DrawButton({panel.x + panel.width - 144.0f, panel.y + panel.height - 62.0f,
-                    112.0f, 42.0f}, u8"返回")) {
-        deckOverlay_ = false;
-        equipmentOverlay_ = false;
     }
 }
 
@@ -458,6 +377,7 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
         fresh.player.hp = classDef->initialHp;
         fresh.player.maxHp = classDef->initialHp;
         fresh.player.weaponId = classDef->initialWeaponId;
+        if (!fresh.player.weaponId.empty()) fresh.player.ownedWeaponIds.push_back(fresh.player.weaponId);
 
         const WeaponDef* weapon = GetWeaponDef(classDef->initialWeaponId);
         fresh.player.maxAmmo = weapon != nullptr ? weapon->maxAmmo : 6;
@@ -468,6 +388,7 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
         if (!armorDefs.empty()) armor = &armorDefs[1U < armorDefs.size() ? 1U : 0U];
         if (armor != nullptr) {
             fresh.player.armorId = armor->id;
+            fresh.player.ownedArmorIds.push_back(armor->id);
             fresh.player.maxArmor = armor->maxArmor;
             fresh.player.armor = std::min(classDef->initialArmor, armor->maxArmor);
         } else {
@@ -482,9 +403,6 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
 
         state_ = std::move(fresh);
         pendingNodeId_ = -1;
-        nodeOverlay_ = false;
-        deckOverlay_ = false;
-        equipmentOverlay_ = false;
         seedInputFocused_ = false;
         seedInput_ = seed;
         const StorageResult saved = SaveGame(state_);
@@ -513,9 +431,6 @@ bool App::ContinueRun() {
     state_ = std::move(loaded);
     seedInput_ = state_.seed;
     pendingNodeId_ = -1;
-    nodeOverlay_ = false;
-    deckOverlay_ = false;
-    equipmentOverlay_ = false;
     seedInputFocused_ = false;
     hasContinueSave_ = true;
     SetNotice(u8"行動進度已載入。", 3.0);
@@ -543,11 +458,18 @@ void App::OpenCurrentNode() {
     }
     pendingNodeId_ = node->id;
     if (node->type == NodeType::Combat || node->type == NodeType::Elite || node->type == NodeType::Boss) {
-        nodeOverlay_ = false;
         state_.screen = ScreenState::Combat;
     } else {
-        nodeOverlay_ = true;
         state_.screen = ScreenState::Map;
+        switch (node->type) {
+            case NodeType::Event: modals_.OpenEvent(state_); break;
+            case NodeType::Shop: modals_.OpenShop(state_); break;
+            case NodeType::Safehouse: modals_.OpenSafehouse(); break;
+            case NodeType::Combat:
+            case NodeType::Elite:
+            case NodeType::Boss:
+                break;
+        }
     }
 }
 
@@ -562,7 +484,6 @@ void App::CompleteCurrentNode() {
         node->cleared = true;
         ++state_.stats.nodesCleared;
     }
-    nodeOverlay_ = false;
     pendingNodeId_ = -1;
     state_.screen = isBoss ? ScreenState::Victory : ScreenState::Map;
     const StorageResult saved = SaveGame(state_);
@@ -570,10 +491,69 @@ void App::CompleteCurrentNode() {
     else if (!isBoss) SetNotice(u8"節點完成，路線進度已儲存。", 3.0);
 }
 
+void App::SimulateCombatVictory() {
+    const long long remaining = std::max(0LL, static_cast<long long>(state_.player.nextExp) - state_.player.exp);
+    const long long awarded = std::max(25LL, remaining);
+    state_.player.exp = static_cast<int>(std::min<long long>(std::numeric_limits<int>::max(),
+        static_cast<long long>(state_.player.exp) + awarded));
+    state_.player.money = state_.player.money <= std::numeric_limits<int>::max() - 20
+        ? state_.player.money + 20 : std::numeric_limits<int>::max();
+    CompleteCurrentNode();
+    modals_.OpenReward(state_);
+    const StorageResult saved = SaveGame(state_);
+    if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+    else SetNotice(u8"模擬戰勝：已發放經驗與補給選擇。", 3.0);
+}
+
+bool App::OpenPendingLevelUp() {
+    if (state_.player.nextExp <= 0 || state_.player.exp < state_.player.nextExp) return false;
+    state_.player.exp -= state_.player.nextExp;
+    if (state_.player.level < std::numeric_limits<int>::max()) ++state_.player.level;
+    const long long nextThreshold = static_cast<long long>(state_.player.nextExp) +
+        std::max(1, state_.player.nextExp / 2);
+    state_.player.nextExp = static_cast<int>(std::min<long long>(nextThreshold,
+        std::numeric_limits<int>::max()));
+    modals_.OpenLevelUp(state_);
+    const StorageResult saved = SaveGame(state_);
+    if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+    return true;
+}
+
+void App::HandleModalAction(ModalAction action) {
+    switch (action) {
+        case ModalAction::None:
+            break;
+        case ModalAction::StateChanged: {
+            const StorageResult saved = SaveGame(state_);
+            if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+            break;
+        }
+        case ModalAction::CompleteNode:
+            CompleteCurrentNode();
+            OpenPendingLevelUp();
+            break;
+        case ModalAction::PlayerDied:
+            state_.screen = ScreenState::GameOver;
+            pendingNodeId_ = -1;
+            SaveGame(state_);
+            SetNotice(u8"行動人員陣亡，任務已終止。", 5.0);
+            break;
+        case ModalAction::RewardResolved:
+            if (!OpenPendingLevelUp()) {
+                const StorageResult saved = SaveGame(state_);
+                if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+            }
+            break;
+        case ModalAction::LevelUpResolved:
+            if (!OpenPendingLevelUp()) {
+                const StorageResult saved = SaveGame(state_);
+                if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+            }
+            break;
+    }
+}
+
 void App::EndRun() {
-    nodeOverlay_ = false;
-    deckOverlay_ = false;
-    equipmentOverlay_ = false;
     pendingNodeId_ = -1;
     state_.screen = ScreenState::GameOver;
 }
@@ -585,9 +565,6 @@ void App::SaveAndReturnToMenu() {
         return;
     }
     state_.screen = ScreenState::Title;
-    nodeOverlay_ = false;
-    deckOverlay_ = false;
-    equipmentOverlay_ = false;
     pendingNodeId_ = -1;
     seedInput_ = state_.seed;
     RefreshContinueAvailability();

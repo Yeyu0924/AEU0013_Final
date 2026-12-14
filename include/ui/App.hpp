@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/Types.hpp"
+#include "ui/Modals.hpp"
 
 #include <string>
 
@@ -19,10 +20,8 @@ private:
     std::string notice_;
     bool seedInputFocused_ = false;
     bool hasContinueSave_ = false;
-    bool deckOverlay_ = false;
-    bool equipmentOverlay_ = false;
-    bool nodeOverlay_ = false;
     bool initialized_ = false;
+    Modals modals_;
     int pendingNodeId_ = -1;
     double noticeUntil_ = 0.0;
 
@@ -32,9 +31,7 @@ private:
     void DrawHud();
     void DrawMapScreen();
     void DrawCombatPlaceholder();
-    void DrawNodePlaceholder();
     void DrawResultScreen(bool victory);
-    void DrawQuickViewOverlay();
     void DrawDebugOverlays();
 
     void StartNewRun(ClassId classId, const std::string& seed);
@@ -42,6 +39,9 @@ private:
     void RefreshContinueAvailability();
     void OpenCurrentNode();
     void CompleteCurrentNode();
+    void SimulateCombatVictory();
+    void HandleModalAction(ModalAction action);
+    bool OpenPendingLevelUp();
     void EndRun();
     void SaveAndReturnToMenu();
     void SetNotice(const std::string& message, double duration = 3.0);
