@@ -24,7 +24,7 @@ namespace pz {
 namespace {
 
 constexpr std::array<char, 4> kMagic{{'P', 'Z', 'S', 'V'}};
-constexpr std::uint32_t kSaveVersion = 1;
+constexpr std::uint32_t kSaveVersion = 2;
 constexpr const char* kSettingsMagic = "PZCFG";
 constexpr std::size_t kMaxSaveBytes = 16U * 1024U * 1024U;
 constexpr std::uint32_t kMaxCollectionSize = 100000U;
@@ -158,12 +158,15 @@ void WritePlayer(Writer& writer, const PlayerState& player) {
     writeStrings(player.accessoryIds);
     writeStrings(player.consumables);
     writeStrings(player.perkIds);
+    writeStrings(player.ownedWeaponIds);
+    writeStrings(player.ownedArmorIds);
+    writeStrings(player.ownedAccessoryIds);
 
     writer.Count(player.masterDeck.size(), 10000U);
     for (const CardInstance& card : player.masterDeck) WriteCard(writer, card);
 }
 
-bool ReadPlayer(Reader& reader, PlayerState& player) {
+bool ReadPlayer(Reader& reader, PlayerState& player, std::uint32_t saveVersion) {
     std::int32_t classId = 0;
     if (!reader.Integer(classId) || classId < static_cast<int>(ClassId::Assault) ||
         classId > static_cast<int>(ClassId::Breacher)) return false;
@@ -185,6 +188,26 @@ bool ReadPlayer(Reader& reader, PlayerState& player) {
     };
     if (!readStrings(player.accessoryIds) || !readStrings(player.consumables) ||
         !readStrings(player.perkIds)) return false;
+    if (saveVersion >= 2U) {
+        if (!readStrings(player.ownedWeaponIds) || !readStrings(player.ownedArmorIds) ||
+            !readStrings(player.ownedAccessoryIds)) return false;
+    } else {
+        player.ownedWeaponIds.clear();
+        player.ownedArmorIds.clear();
+        player.ownedAccessoryIds.clear();
+        if (!player.weaponId.empty()) player.ownedWeaponIds.push_back(player.weaponId);
+        if (!player.armorId.empty()) player.ownedArmorIds.push_back(player.armorId);
+        player.ownedAccessoryIds = player.accessoryIds;
+    }
+
+    const auto includeOwned = [](std::vector<std::string>& values, const std::string& id) {
+        if (!id.empty() && std::find(values.begin(), values.end(), id) == values.end()) {
+            values.push_back(id);
+        }
+    };
+    includeOwned(player.ownedWeaponIds, player.weaponId);
+    includeOwned(player.ownedArmorIds, player.armorId);
+    for (const std::string& id : player.accessoryIds) includeOwned(player.ownedAccessoryIds, id);
 
     std::uint32_t cardCount = 0;
     if (!reader.Count(cardCount, 10000U)) return false;
@@ -357,7 +380,7 @@ StorageResult LoadGame(GameState& state, const std::filesystem::path& path) {
     std::uint64_t expectedChecksum = 0;
     if (!ReadU32(file, offset, version) || !ReadU64(file, offset, payloadLength) ||
         !ReadU64(file, offset, expectedChecksum)) return {false, "truncated save-file header"};
-    if (version != kSaveVersion) return {false, "unsupported save-file version"};
+    if (version != 1U && version != kSaveVersion) return {false, "unsupported save-file version"};
     if (payloadLength != file.size() - offset) return {false, "save-file length does not match header"};
     if (Checksum(file.data() + offset, static_cast<std::size_t>(payloadLength)) != expectedChecksum) {
         return {false, "save-file checksum mismatch"};
@@ -366,7 +389,8 @@ StorageResult LoadGame(GameState& state, const std::filesystem::path& path) {
     std::vector<std::uint8_t> payload(file.begin() + static_cast<std::ptrdiff_t>(offset), file.end());
     Reader reader{payload};
     GameState loaded = state;
-    if (!reader.String(loaded.seed) || !ReadMap(reader, loaded.map) || !ReadPlayer(reader, loaded.player) ||
+    if (!reader.String(loaded.seed) || !ReadMap(reader, loaded.map) ||
+        !ReadPlayer(reader, loaded.player, version) ||
         !reader.Integer(loaded.stats.kills) || !reader.Integer(loaded.stats.turnsTaken) ||
         !reader.Integer(loaded.stats.nodesCleared) || reader.offset != payload.size()) {
         return {false, "save-file payload is malformed"};

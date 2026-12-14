@@ -314,6 +314,10 @@ struct PlayerState {
     std::vector<std::string> consumables;
     std::vector<std::string> perkIds;
     std::vector<CardInstance> masterDeck;
+    // Owned inventory is separate from the currently equipped IDs above.
+    std::vector<std::string> ownedWeaponIds;
+    std::vector<std::string> ownedArmorIds;
+    std::vector<std::string> ownedAccessoryIds;
 };
 
 struct RunStats {
