@@ -1,6 +1,9 @@
 ﻿#pragma once
 
+#include "core/Rng.hpp"
 #include "core/Types.hpp"
+#include "engine/CombatEngine.hpp"
+#include "ui/CombatView.hpp"
 #include "ui/Modals.hpp"
 
 #include <string>
@@ -22,6 +25,9 @@ private:
     bool hasContinueSave_ = false;
     bool initialized_ = false;
     Modals modals_;
+    CombatEngine combatEngine_;
+    CombatView combatView_;
+    Rng combatRng_{0};
     int pendingNodeId_ = -1;
     double noticeUntil_ = 0.0;
 
@@ -30,7 +36,7 @@ private:
     void DrawMainMenu();
     void DrawHud();
     void DrawMapScreen();
-    void DrawCombatPlaceholder();
+    void DrawCombatScreen();
     void DrawResultScreen(bool victory);
     void DrawDebugOverlays();
 
@@ -39,7 +45,8 @@ private:
     void RefreshContinueAvailability();
     void OpenCurrentNode();
     void CompleteCurrentNode();
-    void SimulateCombatVictory();
+    void HandleCombatVictory();
+    void HandleCombatDefeat();
     void HandleModalAction(ModalAction action);
     bool OpenPendingLevelUp();
     void EndRun();

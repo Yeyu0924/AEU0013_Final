@@ -3,8 +3,10 @@
 #include "core/Rng.hpp"
 #include "core/Storage.hpp"
 #include "data/GameData.hpp"
+#include "engine/CombatEngine.hpp"
 #include "engine/DagMap.hpp"
 #include "engine/DeckEngine.hpp"
+#include "ui/CombatView.hpp"
 #include "ui/MapView.hpp"
 #include "ui/Renderer.hpp"
 
@@ -22,18 +24,6 @@ namespace {
 
 void DrawLabel(const std::string& text, Vector2 position, float size, Color tint) {
     DrawTextEx(RendererFont(), text.c_str(), position, size, 1.0f, tint);
-}
-
-std::string NodeTypeName(NodeType type) {
-    switch (type) {
-        case NodeType::Combat: return u8"戰鬥節點";
-        case NodeType::Elite: return u8"菁英交戰";
-        case NodeType::Event: return u8"戰地事件";
-        case NodeType::Shop: return u8"黑市軍火商";
-        case NodeType::Safehouse: return u8"安全屋";
-        case NodeType::Boss: return "BOSS ENCOUNTER";
-    }
-    return "UNKNOWN NODE";
 }
 
 std::string MakeRandomSeed() {
@@ -115,7 +105,7 @@ void App::Draw() {
                 DrawMapScreen();
                 break;
             case ScreenState::Combat:
-                DrawCombatPlaceholder();
+                DrawCombatScreen();
                 break;
             case ScreenState::Victory:
                 DrawHud();
@@ -283,32 +273,13 @@ void App::DrawMapScreen() {
     }
 }
 
-void App::DrawCombatPlaceholder() {
+void App::DrawCombatScreen() {
     DrawHud();
-    const float width = static_cast<float>(GetScreenWidth());
-    const float height = static_cast<float>(GetScreenHeight());
-    DrawRectangle(0, 84, static_cast<int>(width), static_cast<int>(height - 84.0f),
-                  Fade(Theme::Background, 205.0f / 255.0f));
-    const Rectangle panel{width * 0.5f - 330.0f, height * 0.5f - 175.0f, 660.0f, 350.0f};
-    DrawPanel(panel, true);
-    const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
-    const NodeType type = node != nullptr ? node->type : NodeType::Combat;
-    DrawLabel("COMBAT VIEW // PHASE 3 PLACEHOLDER",
-              {panel.x + 30.0f, panel.y + 28.0f}, 22.0f, Theme::Amber);
-    DrawLabel(NodeTypeName(type), {panel.x + 30.0f, panel.y + 77.0f}, 24.0f, Theme::Text);
-    DrawLabel(u8"戰鬥介面由 CombatView 模組負責；目前為安全測試佔位畫面。",
-              {panel.x + 30.0f, panel.y + 127.0f}, 17.0f, Theme::MutedText);
-    DrawLabel(u8"模擬戰勝會開啟戰後卡牌與升級天賦彈窗。",
-              {panel.x + 30.0f, panel.y + 159.0f}, 17.0f, Theme::MutedText);
-    if (DrawButton({panel.x + 30.0f, panel.y + 232.0f, 190.0f, 54.0f}, u8"模擬戰勝")) {
-        SimulateCombatVictory();
-    }
-    if (DrawButton({panel.x + 235.0f, panel.y + 232.0f, 170.0f, 54.0f}, u8"返回地圖")) {
-        state_.screen = ScreenState::Map;
-        SetNotice(u8"目前節點尚未完成；可從地圖繼續此遭遇。", 4.0);
-    }
-    if (DrawButton({panel.x + 420.0f, panel.y + 232.0f, 190.0f, 54.0f}, u8"結束測試")) {
-        EndRun();
+    const CombatViewResult result = combatView_.Draw(state_, combatEngine_, combatRng_);
+    if (result == CombatViewResult::Victory) {
+        HandleCombatVictory();
+    } else if (result == CombatViewResult::Defeat) {
+        HandleCombatDefeat();
     }
 }
 
@@ -402,6 +373,7 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
         DrawCards(fresh.combat.pile, 5U, rng);
 
         state_ = std::move(fresh);
+        combatRng_ = Rng(seed + "-combat");
         pendingNodeId_ = -1;
         seedInputFocused_ = false;
         seedInput_ = seed;
@@ -429,6 +401,7 @@ bool App::ContinueRun() {
     loaded.showF1Overlay = false;
     loaded.showF2Console = false;
     state_ = std::move(loaded);
+    combatRng_ = Rng(state_.seed + "-combat");
     seedInput_ = state_.seed;
     pendingNodeId_ = -1;
     seedInputFocused_ = false;
@@ -458,6 +431,7 @@ void App::OpenCurrentNode() {
     }
     pendingNodeId_ = node->id;
     if (node->type == NodeType::Combat || node->type == NodeType::Elite || node->type == NodeType::Boss) {
+        combatEngine_.StartCombat(state_, node->type, combatRng_);
         state_.screen = ScreenState::Combat;
     } else {
         state_.screen = ScreenState::Map;
@@ -491,18 +465,39 @@ void App::CompleteCurrentNode() {
     else if (!isBoss) SetNotice(u8"節點完成，路線進度已儲存。", 3.0);
 }
 
-void App::SimulateCombatVictory() {
-    const long long remaining = std::max(0LL, static_cast<long long>(state_.player.nextExp) - state_.player.exp);
-    const long long awarded = std::max(25LL, remaining);
+void App::HandleCombatVictory() {
+    const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
+    const NodeType type = node != nullptr ? node->type : NodeType::Combat;
+
+    // Experience and supply rewards scale with encounter difficulty.
+    int expReward = 25;
+    int moneyReward = 15;
+    if (type == NodeType::Elite) {
+        expReward = 50;
+        moneyReward = 35;
+    } else if (type == NodeType::Boss) {
+        expReward = 100;
+        moneyReward = 60;
+    }
+    const long long awarded = std::max(0LL, static_cast<long long>(expReward));
     state_.player.exp = static_cast<int>(std::min<long long>(std::numeric_limits<int>::max(),
         static_cast<long long>(state_.player.exp) + awarded));
-    state_.player.money = state_.player.money <= std::numeric_limits<int>::max() - 20
-        ? state_.player.money + 20 : std::numeric_limits<int>::max();
+    state_.player.money = state_.player.money <= std::numeric_limits<int>::max() - moneyReward
+        ? state_.player.money + moneyReward : std::numeric_limits<int>::max();
+
+    if (type == NodeType::Elite) combatEngine_.GrantEliteWinDrawBonus(state_);
+
     CompleteCurrentNode();
-    modals_.OpenReward(state_);
-    const StorageResult saved = SaveGame(state_);
-    if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
-    else SetNotice(u8"模擬戰勝：已發放經驗與補給選擇。", 3.0);
+    // The boss ends the run on the victory screen, so no reward modal there.
+    if (type != NodeType::Boss) modals_.OpenReward(state_);
+    SetNotice(u8"戰鬥勝利：已發放經驗與補給。", 3.0);
+}
+
+void App::HandleCombatDefeat() {
+    state_.screen = ScreenState::GameOver;
+    pendingNodeId_ = -1;
+    SaveGame(state_);
+    SetNotice(u8"行動人員陣亡，任務已終止。", 5.0);
 }
 
 bool App::OpenPendingLevelUp() {
