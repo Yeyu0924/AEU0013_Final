@@ -1,6 +1,11 @@
 ﻿#pragma once
+
 #include "core/Types.hpp"
 
 namespace pz {
-// TODO: Phase 1~4 宣告介面 (include/ui/MapView.hpp)
+
+// Draws every data layer in the supplied DAG and returns a newly selected legal node ID,
+// or -1 when no node was selected this frame. Progression is committed by App.
+int DrawMapView(const DagMapData& map);
+
 } // namespace pz
