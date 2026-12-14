@@ -337,6 +337,11 @@ std::string Trim(const std::string& value) {
 } // namespace
 
 StorageResult SaveGame(const GameState& state, const std::filesystem::path& path) {
+    if (state.player.level < 1 || state.player.maxHp < 1 || state.player.hp < 0 ||
+        state.player.maxArmor < 0 || state.player.armor < 0 || state.player.maxAmmo < 0 ||
+        state.player.ammo < 0 || state.player.money < 0) {
+        return {false, "refusing to save invalid player state"};
+    }
     if (state.map.nodes.empty()) {
         if (state.map.layerCount != kDagMapLayerCount || state.map.currentNodeId != -1) {
             return {false, "refusing to save invalid empty map state"};
