@@ -85,7 +85,8 @@ bool InitializeRenderer(int fontSize) {
         "C:/Windows/Fonts/msjhbd.ttc"
     };
     for (const std::string& path : candidates) {
-        if (!std::filesystem::exists(path)) continue;
+        std::error_code error;
+        if (!std::filesystem::exists(path, error) || error) continue;
         gFont = LoadFontEx(path.c_str(), fontSize, codepoints.data(),
                            static_cast<int>(codepoints.size()));
         if (gFont.texture.id != 0) {

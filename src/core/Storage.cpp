@@ -25,6 +25,7 @@ namespace {
 
 constexpr std::array<char, 4> kMagic{{'P', 'Z', 'S', 'V'}};
 constexpr std::uint32_t kSaveVersion = 1;
+constexpr const char* kSettingsMagic = "PZCFG";
 constexpr std::size_t kMaxSaveBytes = 16U * 1024U * 1024U;
 constexpr std::uint32_t kMaxCollectionSize = 100000U;
 constexpr std::uint32_t kMaxStringSize = 1024U * 1024U;
@@ -382,7 +383,8 @@ StorageResult SaveSettings(const AudioSettings& settings, const std::filesystem:
     const float volume = std::max(0.0f, std::min(1.0f, settings.masterVolume));
     std::ostringstream text;
     text.precision(7);
-    text << "version=1\n"
+    text << kSettingsMagic << "\n"
+         << "version=1\n"
          << "master_volume=" << volume << "\n"
          << "muted=" << (settings.muted ? "true" : "false") << "\n";
     const std::string contents = text.str();
@@ -395,6 +397,7 @@ StorageResult LoadSettings(AudioSettings& settings, const std::filesystem::path&
     if (!input) return {false, "settings file does not exist or cannot be opened"};
     std::string line;
     AudioSettings loaded;
+    bool foundMagic = false;
     bool foundVersion = false;
     bool foundVolume = false;
     bool foundMuted = false;
@@ -406,6 +409,11 @@ StorageResult LoadSettings(AudioSettings& settings, const std::filesystem::path&
         }
         line = Trim(line);
         if (line.empty() || line[0] == '#') continue;
+        if (!foundMagic) {
+            if (line != kSettingsMagic) return {false, "invalid settings-file header"};
+            foundMagic = true;
+            continue;
+        }
         const std::size_t separator = line.find('=');
         if (separator == std::string::npos) return {false, "malformed settings line"};
         const std::string key = Trim(line.substr(0, separator));
@@ -433,7 +441,9 @@ StorageResult LoadSettings(AudioSettings& settings, const std::filesystem::path&
         }
     }
     if (!input.eof()) return {false, "failed while reading settings file"};
-    if (!foundVersion || !foundVolume || !foundMuted) return {false, "settings file is incomplete"};
+    if (!foundMagic || !foundVersion || !foundVolume || !foundMuted) {
+        return {false, "settings file is incomplete"};
+    }
     settings = loaded;
     return {true, "ok"};
 }

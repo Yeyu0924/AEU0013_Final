@@ -6,6 +6,7 @@
 #include "engine/DagMap.hpp"
 #include "engine/DeckEngine.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,17 @@ void TestRng() {
     Require(Rng::HashString("abc") == 0xE71FA2190541574BULL,
             "FNV-1a 64-bit test vector mismatch");
     Require(!first.Chance(0.0) && first.Chance(1.0), "chance boundary behavior is incorrect");
+
+    std::vector<int> shuffledFirst{1, 2, 3, 4, 5, 6};
+    std::vector<int> shuffledSecond = shuffledFirst;
+    Rng shuffleRngFirst("shuffle-seed");
+    Rng shuffleRngSecond("shuffle-seed");
+    shuffleRngFirst.Shuffle(shuffledFirst);
+    shuffleRngSecond.Shuffle(shuffledSecond);
+    Require(shuffledFirst == shuffledSecond, "container shuffle must be deterministic");
+    std::sort(shuffledFirst.begin(), shuffledFirst.end());
+    Require(shuffledFirst == std::vector<int>({1, 2, 3, 4, 5, 6}),
+            "container shuffle must preserve every item");
 
     const std::vector<int> values{1, 2, 3, 4, 5};
     Rng sampling("sample-seed");
@@ -152,11 +164,26 @@ void TestStorage() {
     settings.muted = true;
     result = SaveSettings(settings, settingsPath);
     Require(result.success, "settings save failed: " + result.message);
+    {
+        std::ifstream settingsFile(settingsPath, std::ios::binary);
+        std::string magic;
+        std::getline(settingsFile, magic);
+        Require(magic == "PZCFG", "settings file is missing its magic header");
+    }
     AudioSettings restoredSettings;
     result = LoadSettings(restoredSettings, settingsPath);
     Require(result.success && restoredSettings.muted &&
             restoredSettings.masterVolume > 0.419f && restoredSettings.masterVolume < 0.421f,
             "settings round trip failed");
+
+    {
+        std::ofstream file(settingsPath, std::ios::binary | std::ios::trunc);
+        file << "INVALID\nversion=1\nmaster_volume=0.5\nmuted=false\n";
+    }
+    restoredSettings = {true, 0.9f};
+    result = LoadSettings(restoredSettings, settingsPath);
+    Require(!result.success && restoredSettings.muted && restoredSettings.masterVolume == 0.9f,
+            "invalid settings header should fail without changing settings");
 
     {
         std::fstream file(savePath, std::ios::binary | std::ios::in | std::ios::out);
