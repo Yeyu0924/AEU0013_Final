@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -57,6 +58,24 @@ public:
         }
         values.resize(count);
         return values;
+    }
+
+    // In-place Fisher-Yates shuffle for random-access containers (e.g. vector/array/deque).
+    template <typename Container>
+    void Shuffle(Container& container) {
+        auto first = std::begin(container);
+        const auto size = std::distance(first, std::end(container));
+        if (size < 2) return;
+        if (static_cast<std::uintmax_t>(size) >
+            static_cast<std::uintmax_t>(std::numeric_limits<int>::max())) {
+            throw std::length_error("container is too large for deterministic index selection");
+        }
+
+        using Difference = typename std::iterator_traits<decltype(first)>::difference_type;
+        for (Difference remaining = size; remaining > 1; --remaining) {
+            const int selected = UniformInt(0, static_cast<int>(remaining - 1));
+            std::iter_swap(first + (remaining - 1), first + static_cast<Difference>(selected));
+        }
     }
 
 private:

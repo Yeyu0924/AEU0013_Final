@@ -37,6 +37,19 @@ std::vector<int> BuildCommonCodepoints() {
         u8"攻擊防禦戰術敵人玩家傷害治療獎勵失敗勝利任務進度存檔讀取載入保存"
         u8"突擊兵狙擊手重裝工兵幽靈種子重新生成繼續遊戲音效主選單確認返回"
         u8"普通困難稀有傳奇快速射擊裝填閃避流血壓制致盲破甲蓄力防守行動點"
+        u8"一三上下不並中久也了亡交介仍他付令以伏但位低佔作你使供俘修個倒偵"
+        u8"僅像儲光內兩具冒分列刪刮到前剩創劑功加勢包化匣區升危即友反受只叫"
+        u8"召可名含告呼員售啟喚因在均型埋執報場塞墜增外多夜大天套奮威字學官"
+        u8"宣容密察實封將專尋對少尚屏巡市帶幕干庫廢延建式張強影待後得從復心"
+        u8"必急恢息情應或截所打批找拆拒拔招拾持指挑捉捕掃排接推掩提插換握揮"
+        u8"援損搜撼擁擅擬擾攝支收放救散整數斃文料斷方施明易時暴更替最會本材"
+        u8"束板析果架栓校核格條械棄榴槍標模機檢欄次止正此步歸殘段毀母每永池"
+        u8"決沒況法注活清測準滾滿潰火炸為無煙爆牆片物狀獲率珀現琥瓦瓷用由留"
+        u8"畫發百的皆盡直盾瞄知短礫示神移穩穿窗立站算管箱築簡精約紅素紮終組"
+        u8"結絕絡給編練罄置署翻者聯肺背脅腎腺臨自至與興色荒著藏處衛衝衡表被"
+        u8"裂補裡複襲視觀解觸訊訓記試調請讓負貨責費資賓賦走起足距跳車軍較輕"
+        u8"輯輸近送造連遇過道遭邏部醫野鋒長門閉間關附降限陣除陶障隨險隱雙雷"
+        u8"電震霧霰青面項須預頻額顯養骸體高鷹黑"
         u8"商店安全屋Boss START BOSS HP ARMOR READY PROTOCOL ZERO";
 
     for (std::size_t i = 0; i < common.size();) {
@@ -85,7 +98,8 @@ bool InitializeRenderer(int fontSize) {
         "C:/Windows/Fonts/msjhbd.ttc"
     };
     for (const std::string& path : candidates) {
-        if (!std::filesystem::exists(path)) continue;
+        std::error_code error;
+        if (!std::filesystem::exists(path, error) || error) continue;
         gFont = LoadFontEx(path.c_str(), fontSize, codepoints.data(),
                            static_cast<int>(codepoints.size()));
         if (gFont.texture.id != 0) {

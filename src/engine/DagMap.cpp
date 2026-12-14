@@ -44,72 +44,76 @@ DagMapData GenerateDagMap(const std::string& seed, int minNodesPerMiddleLayer,
     }
 
     Rng rng(seed);
-    DagMapData map;
-    map.layerCount = kDagMapLayerCount;
-    map.currentNodeId = 0;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        DagMapData map;
+        map.layerCount = kDagMapLayerCount;
+        map.currentNodeId = 0;
 
-    std::array<int, kDagMapLayerCount> counts{};
-    counts.front() = 1;
-    counts.back() = 1;
-    for (int layer = 1; layer < kDagMapBossLayer; ++layer) {
-        counts[static_cast<std::size_t>(layer)] =
-            rng.UniformInt(minNodesPerMiddleLayer, maxNodesPerMiddleLayer);
-    }
-
-    int nextId = 0;
-    for (int layer = 0; layer < kDagMapLayerCount; ++layer) {
-        for (int col = 0; col < counts[static_cast<std::size_t>(layer)]; ++col) {
-            MapNode node;
-            node.id = nextId++;
-            node.layer = layer;
-            node.col = col;
-            node.visited = layer == kDagMapFirstLayer;
-            node.cleared = layer == kDagMapFirstLayer;
-            if (layer == kDagMapBossLayer) {
-                node.type = NodeType::Boss;
-            } else if (layer == kDagMapFirstLayer) {
-                // The entry is represented by the first node; its layer identifies it as the start.
-                node.type = NodeType::Combat;
-            } else {
-                node.type = static_cast<NodeType>(rng.UniformInt(
-                    static_cast<int>(NodeType::Combat), static_cast<int>(NodeType::Safehouse)));
-            }
-            map.nodes.push_back(std::move(node));
+        std::array<int, kDagMapLayerCount> counts{};
+        counts.front() = 1;
+        counts.back() = 1;
+        for (int layer = 1; layer < kDagMapBossLayer; ++layer) {
+            counts[static_cast<std::size_t>(layer)] =
+                rng.UniformInt(minNodesPerMiddleLayer, maxNodesPerMiddleLayer);
         }
-    }
 
-    std::array<std::vector<int>, kDagMapLayerCount> byLayer;
-    for (const MapNode& node : map.nodes) {
-        byLayer[static_cast<std::size_t>(node.layer)].push_back(node.id);
-    }
-
-    // Connect each adjacent layer with monotonic links. The two sweeps guarantee
-    // every source has an outgoing edge and every destination has an incoming edge.
-    for (int layer = 0; layer < kDagMapBossLayer; ++layer) {
-        const std::vector<int>& from = byLayer[static_cast<std::size_t>(layer)];
-        const std::vector<int>& to = byLayer[static_cast<std::size_t>(layer + 1)];
-        for (std::size_t i = 0; i < from.size(); ++i) {
-            const std::size_t target = from.size() == 1
-                ? 0
-                : i * (to.size() - 1) / (from.size() - 1);
-            map.nodes[static_cast<std::size_t>(from[i])].nextNodeIds.push_back(to[target]);
-        }
-        for (std::size_t j = 0; j < to.size(); ++j) {
-            const std::size_t source = to.size() == 1
-                ? 0
-                : j * (from.size() - 1) / (to.size() - 1);
-            auto& edges = map.nodes[static_cast<std::size_t>(from[source])].nextNodeIds;
-            if (std::find(edges.begin(), edges.end(), to[j]) == edges.end()) {
-                edges.push_back(to[j]);
+        int nextId = 0;
+        for (int layer = 0; layer < kDagMapLayerCount; ++layer) {
+            for (int col = 0; col < counts[static_cast<std::size_t>(layer)]; ++col) {
+                MapNode node;
+                node.id = nextId++;
+                node.layer = layer;
+                node.col = col;
+                node.visited = layer == kDagMapFirstLayer;
+                node.cleared = layer == kDagMapFirstLayer;
+                if (layer == kDagMapBossLayer) {
+                    node.type = NodeType::Boss;
+                } else if (layer == kDagMapFirstLayer) {
+                    // The entry is represented by the first node; its layer identifies it as the start.
+                    node.type = NodeType::Combat;
+                } else {
+                    node.type = static_cast<NodeType>(rng.UniformInt(
+                        static_cast<int>(NodeType::Combat), static_cast<int>(NodeType::Safehouse)));
+                }
+                map.nodes.push_back(std::move(node));
             }
         }
-        for (int nodeId : from) {
-            auto& edges = map.nodes[static_cast<std::size_t>(nodeId)].nextNodeIds;
-            std::sort(edges.begin(), edges.end());
-        }
-    }
 
-    return map;
+        std::array<std::vector<int>, kDagMapLayerCount> byLayer;
+        for (const MapNode& node : map.nodes) {
+            byLayer[static_cast<std::size_t>(node.layer)].push_back(node.id);
+        }
+
+        // Connect each adjacent layer with monotonic links. The two sweeps guarantee
+        // every source has an outgoing edge and every destination has an incoming edge.
+        for (int layer = 0; layer < kDagMapBossLayer; ++layer) {
+            const std::vector<int>& from = byLayer[static_cast<std::size_t>(layer)];
+            const std::vector<int>& to = byLayer[static_cast<std::size_t>(layer + 1)];
+            for (std::size_t i = 0; i < from.size(); ++i) {
+                const std::size_t target = from.size() == 1
+                    ? 0
+                    : i * (to.size() - 1) / (from.size() - 1);
+                map.nodes[static_cast<std::size_t>(from[i])].nextNodeIds.push_back(to[target]);
+            }
+            for (std::size_t j = 0; j < to.size(); ++j) {
+                const std::size_t source = to.size() == 1
+                    ? 0
+                    : j * (from.size() - 1) / (to.size() - 1);
+                auto& edges = map.nodes[static_cast<std::size_t>(from[source])].nextNodeIds;
+                if (std::find(edges.begin(), edges.end(), to[j]) == edges.end()) {
+                    edges.push_back(to[j]);
+                }
+            }
+            for (int nodeId : from) {
+                auto& edges = map.nodes[static_cast<std::size_t>(nodeId)].nextNodeIds;
+                std::sort(edges.begin(), edges.end());
+            }
+        }
+
+        std::string validationError;
+        if (ValidateDagMap(map, &validationError)) return map;
+    }
+    throw std::runtime_error("could not generate a valid DAG map after 64 attempts");
 }
 
 bool ValidateDagMap(const DagMapData& map, std::string* error) {
