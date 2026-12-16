@@ -65,21 +65,38 @@ bool ValidateGameData(std::string* error) {
     for (const CardDef& card : GetCardDefs()) {
         const CardDef upgraded = GetEffectiveCardDef(card, true);
         if (card.apCost < 0 || card.ammoCost < 0 || card.hits < 1 || card.damage < 0 ||
-            card.statusDuration < 0 || upgraded.apCost < 0 || upgraded.ammoCost < 0 ||
-            upgraded.hits < 1 || upgraded.damage < 0 || upgraded.healing < 0) {
+            card.statusDuration < 0 || card.price <= 0 || upgraded.apCost < 0 ||
+            upgraded.ammoCost < 0 || upgraded.hits < 1 || upgraded.damage < 0 ||
+            upgraded.healing < 0) {
             return fail("card has invalid base or upgraded values: " + card.id);
         }
     }
 
     if (GetWeaponDefs().size() < 8U || !hasUniqueIds(GetWeaponDefs())) return fail("weapon table is too small or has duplicate IDs");
     for (const WeaponDef& weapon : GetWeaponDefs()) {
-        if (weapon.maxAmmo < 1 || weapon.critChance < 0.0f || weapon.critChance > 1.0f) {
+        if (weapon.maxAmmo < 1 || weapon.bonusDamage < 0 || weapon.price <= 0 ||
+            weapon.critChance < 0.0f || weapon.critChance > 1.0f) {
             return fail("weapon has invalid stats: " + weapon.id);
         }
     }
     if (GetArmorDefs().empty() || !hasUniqueIds(GetArmorDefs())) return fail("armor table is empty or has duplicate IDs");
+    for (const ArmorDef& armor : GetArmorDefs()) {
+        if (armor.maxArmor < 1 || armor.battleStartArmor < 0 ||
+            armor.battleStartArmor > armor.maxArmor || armor.price <= 0) {
+            return fail("armor has invalid stats: " + armor.id);
+        }
+    }
     if (GetAccessoryDefs().empty() || !hasUniqueIds(GetAccessoryDefs())) return fail("accessory table is empty or has duplicate IDs");
+    for (const AccessoryDef& accessory : GetAccessoryDefs()) {
+        if (accessory.critBonus < 0.0f || accessory.ammoBonus < 0 ||
+            accessory.firstTurnDrawBonus < 0 || accessory.price <= 0) {
+            return fail("accessory has invalid stats: " + accessory.id);
+        }
+    }
     if (GetConsumableDefs().size() < 4U || !hasUniqueIds(GetConsumableDefs())) return fail("consumable table is incomplete or has duplicate IDs");
+    for (const ConsumableDef& item : GetConsumableDefs()) {
+        if (item.price <= 0 || item.magnitude < 0) return fail("consumable has invalid stats: " + item.id);
+    }
     if (GetPerkDefs().size() < 12U || !hasUniqueIds(GetPerkDefs())) return fail("perk table is too small or has duplicate IDs");
     if (GetEventDefs().size() < 8U || !hasUniqueIds(GetEventDefs())) return fail("event table is too small or has duplicate IDs");
 

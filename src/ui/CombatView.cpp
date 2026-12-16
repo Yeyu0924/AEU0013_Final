@@ -528,7 +528,7 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
             viewedPile_ = 2;
             inputHandled = true;
         }
-        if (playerTurn) {
+        if (playerTurn && HitboxInputEnabled()) {
             if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
                 combat.selectedHandIndex = -1;
                 inputHandled = true;

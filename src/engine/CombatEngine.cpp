@@ -1,12 +1,15 @@
 ﻿#include "engine/CombatEngine.hpp"
 
 #include "data/GameData.hpp"
+#include "engine/DagMap.hpp"
 #include "engine/DeckEngine.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pz {
@@ -154,11 +157,37 @@ int ReduceIncomingDamage(const std::vector<StatusEffect>& enemyStatuses, int dam
     return std::max(0, damage);
 }
 
+void ScaleEnemyForDepth(EnemyInstance& enemy, int depth, int hpPerDepth,
+                        bool boss) {
+    enemy.maxHp += depth * hpPerDepth;
+    enemy.hp = enemy.maxHp;
+    enemy.armor += depth / 3;
+    enemy.intentDamageBonus = depth / 2 + (depth > 0 && boss ? 1 : 0);
+}
+
+void ApplyIntentScaling(EnemyInstance& enemy) {
+    if (enemy.intentDamageBonus <= 0) return;
+    switch (enemy.currentIntent.type) {
+        case IntentType::Attack:
+        case IntentType::HeavyCharge:
+            enemy.currentIntent.value += enemy.intentDamageBonus;
+            break;
+        case IntentType::Defend:
+        case IntentType::Heal:
+            enemy.currentIntent.value += enemy.intentDamageBonus / 2;
+            break;
+        case IntentType::Debuff:
+        case IntentType::Summon:
+            break;
+    }
+}
+
 void AdvancePattern(EnemyInstance& enemy) {
     const EnemyDef* def = GetEnemyDef(enemy.defId);
     if (def == nullptr || def->pattern.empty()) return;
     enemy.patternIndex = (enemy.patternIndex + 1) % static_cast<int>(def->pattern.size());
     enemy.currentIntent = def->pattern[static_cast<std::size_t>(enemy.patternIndex)];
+    ApplyIntentScaling(enemy);
 }
 
 } // namespace
@@ -182,6 +211,20 @@ void CombatEngine::StartCombat(GameState& state, NodeType nodeType, Rng& rng) {
         if (rng.Chance(0.45)) combat.enemies.push_back(MakeEnemy(rng.Choose(pool)));
     }
 
+    int layer = 1;
+    if (const MapNode* node = FindMapNode(state.map, state.map.currentNodeId)) {
+        layer = node->layer;
+    }
+    const int depth = std::clamp(layer - 1, 0, 7);
+    combat.depth = depth;
+    for (EnemyInstance& enemy : combat.enemies) {
+        const EnemyDef* definition = GetEnemyDef(enemy.defId);
+        const bool isBoss = definition != nullptr && definition->isBoss;
+        const int hpPerDepth = isBoss ? 5 : (nodeType == NodeType::Elite ? 4 : 3);
+        ScaleEnemyForDepth(enemy, depth, hpPerDepth, isBoss);
+        ApplyIntentScaling(enemy);
+    }
+
     // Fresh deck, ammo and combat-start perks.
     InitializeDeck(combat.pile, state.player.masterDeck, rng);
     state.player.ammo = AmmoCapacity(state.player);
@@ -194,6 +237,7 @@ void CombatEngine::StartCombat(GameState& state, NodeType nodeType, Rng& rng) {
     combat.turnNumber = 1;
     combat.phase = CombatPhase::PlayerTurn;
     DrawCards(combat.pile, OpeningHandSize(state), rng);
+    state.stats.pendingEliteDrawBonus = 0;
 
     std::string names;
     for (const EnemyInstance& enemy : combat.enemies) {
@@ -203,7 +247,6 @@ void CombatEngine::StartCombat(GameState& state, NodeType nodeType, Rng& rng) {
     if (combat.isBossBattle) AddLog(combat, u8"首領戰開始！");
     else if (combat.isEliteBattle) AddLog(combat, u8"菁英戰開始！");
     AddLog(combat, u8"遭遇敵軍：" + names);
-    pendingEliteDrawBonus_ = 0;
 }
 
 bool CombatEngine::SelectCard(GameState& state, std::size_t handIndex) {
@@ -496,7 +539,10 @@ CombatActionResult CombatEngine::EndTurn(GameState& state, Rng& rng) {
                 }
                 case IntentType::Summon: {
                     if (static_cast<int>(combat.enemies.size()) < kMaxEnemies) {
-                        combat.enemies.push_back(MakeEnemy("rifleman"));
+                        EnemyInstance reinforcement = MakeEnemy("rifleman");
+                        ScaleEnemyForDepth(reinforcement, combat.depth, 3, false);
+                        ApplyIntentScaling(reinforcement);
+                        combat.enemies.push_back(std::move(reinforcement));
                         AddLog(combat, enemy.name + u8" 使用「" + intent.label + u8"」，召喚了一名步槍兵！");
                     } else {
                         AddLog(combat, enemy.name + u8" 試圖增援，但戰場已經滿員。");
@@ -564,14 +610,16 @@ std::size_t CombatEngine::OpeningHandSize(const GameState& state) const {
         const AccessoryDef* accessory = GetAccessoryDef(id);
         if (accessory != nullptr) size += static_cast<std::size_t>(accessory->firstTurnDrawBonus);
     }
-    size += static_cast<std::size_t>(std::max(0, pendingEliteDrawBonus_));
+    size += static_cast<std::size_t>(std::max(0, state.stats.pendingEliteDrawBonus));
     return size;
 }
 
-void CombatEngine::GrantEliteWinDrawBonus(const GameState& state) {
-    if (HasPerk(state.player, "elite_intelligence")) {
-        pendingEliteDrawBonus_ += SumPerkMagnitude(state.player, PerkEffect::DrawOnEliteWin);
-    }
+void CombatEngine::GrantEliteWinDrawBonus(GameState& state) {
+    if (!HasPerk(state.player, "elite_intelligence")) return;
+    const long long bonus = static_cast<long long>(state.stats.pendingEliteDrawBonus) +
+        SumPerkMagnitude(state.player, PerkEffect::DrawOnEliteWin);
+    state.stats.pendingEliteDrawBonus = static_cast<int>(std::min<long long>(
+        std::numeric_limits<int>::max(), std::max(0LL, bonus)));
 }
 
 } // namespace pz
