@@ -14,6 +14,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pz {
@@ -804,21 +805,55 @@ void TestCombat() {
     }
 }
 
+std::vector<SelfTestResult> gLastResults;
+
 } // namespace
 
+const std::vector<SelfTestResult>& LastSelfTestResults() {
+    return gLastResults;
+}
+
 int RunSelfTests() {
-    try {
-        TestRng();
-        TestDataAndDeck();
-        TestDagMap();
-        TestStorage();
-        TestCombat();
-        std::cout << "[PASS] RNG, data, deck, DAG map, storage, and combat tests passed.\n";
-        return 0;
-    } catch (const std::exception& exception) {
-        std::cerr << "[FAIL] " << exception.what() << '\n';
-        return 1;
+    struct Suite {
+        const char* name;
+        void (*run)();
+    };
+    static const Suite suites[] = {
+        {"Seeded PRNG", TestRng},
+        {"Static data and deck engine", TestDataAndDeck},
+        {"DAG map (128 seeds, reachability and crossings)", TestDagMap},
+        {"Save/settings serialization and corruption guards", TestStorage},
+        {"Combat FSM and damage pipeline", TestCombat}
+    };
+
+    gLastResults.clear();
+    gLastResults.reserve(sizeof(suites) / sizeof(suites[0]));
+    int failures = 0;
+    for (const Suite& suite : suites) {
+        SelfTestResult result;
+        result.name = suite.name;
+        try {
+            suite.run();
+            result.passed = true;
+            result.detail = "passed";
+            std::cout << "[PASS] " << result.name << '\n';
+        } catch (const std::exception& exception) {
+            result.passed = false;
+            result.detail = exception.what();
+            std::cerr << "[FAIL] " << result.name << ": " << result.detail << '\n';
+            ++failures;
+        } catch (...) {
+            result.passed = false;
+            result.detail = "unknown exception";
+            std::cerr << "[FAIL] " << result.name << ": " << result.detail << '\n';
+            ++failures;
+        }
+        gLastResults.push_back(std::move(result));
     }
+
+    std::cout << "[SUMMARY] " << (gLastResults.size() - static_cast<std::size_t>(failures))
+              << '/' << gLastResults.size() << " suites passed.\n";
+    return failures == 0 ? 0 : 1;
 }
 
 } // namespace pz

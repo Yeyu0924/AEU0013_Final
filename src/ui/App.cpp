@@ -339,34 +339,64 @@ void App::DrawResultScreen(bool victory) {
               {panel.x + 34.0f, panel.y + 100.0f}, 20.0f, Theme::Text);
     DrawLabel(TextFormat("NODES CLEARED  %d  |  KILLS  %d", state_.stats.nodesCleared, state_.stats.kills),
               {panel.x + 34.0f, panel.y + 145.0f}, 16.0f, Theme::MutedText);
-    if (DrawButton({panel.x + 34.0f, panel.y + 205.0f, 215.0f, 48.0f}, u8"返回主畫面")) {
-        SaveAndReturnToMenu();
+    if (DrawButton({panel.x + 34.0f, panel.y + 205.0f, 215.0f, 48.0f},
+                   debugBossTestActive_ ? u8"恢復測試前進度" : u8"返回主畫面")) {
+        if (debugBossTestActive_) RestoreDebugBossTest();
+        else SaveAndReturnToMenu();
     }
-    if (DrawButton({panel.x + 275.0f, panel.y + 205.0f, 285.0f, 48.0f}, u8"結束測試並回主畫面")) {
-        EndRun();
-        state_.screen = ScreenState::Title;
-        RefreshContinueAvailability();
+    if (DrawButton({panel.x + 275.0f, panel.y + 205.0f, 285.0f, 48.0f},
+                   debugBossTestActive_ ? u8"結束 Boss 測試" : u8"結束測試並回主畫面")) {
+        if (debugBossTestActive_) RestoreDebugBossTest();
+        else {
+            EndRun();
+            state_.screen = ScreenState::Title;
+            RefreshContinueAvailability();
+        }
     }
 }
 
 void App::DrawDebugOverlays() {
-    const float width = static_cast<float>(GetScreenWidth());
-    const float height = static_cast<float>(GetScreenHeight());
-    if (state_.showF1Overlay) {
-        const Rectangle panel{18.0f, height - 122.0f, 300.0f, 72.0f};
-        DrawPanel(panel, true);
-        DrawLabel("F1 MONITOR", {panel.x + 12.0f, panel.y + 8.0f}, 15.0f, Theme::Green);
-        DrawLabel(TextFormat("LAYERS %d  NODES %d  CLEARED %d", state_.map.layerCount,
-                             static_cast<int>(state_.map.nodes.size()), state_.stats.nodesCleared),
-                  {panel.x + 12.0f, panel.y + 37.0f}, 13.0f, Theme::Text);
-    }
+    if (state_.showF1Overlay) devTools_.DrawF1(state_);
     if (state_.showF2Console) {
-        const Rectangle panel{width - 318.0f, height - 122.0f, 300.0f, 72.0f};
-        DrawPanel(panel, true);
-        DrawLabel("F2 DEBUG CONSOLE", {panel.x + 12.0f, panel.y + 8.0f}, 15.0f, Theme::Amber);
-        DrawLabel(TextFormat("SEED %s  |  NODE %d", state_.seed.c_str(), state_.map.currentNodeId),
-                  {panel.x + 12.0f, panel.y + 37.0f}, 13.0f, Theme::Text);
+        const DevToolAction action = devTools_.DrawF2(state_, combatRng_);
+        if (action == DevToolAction::StartBossTest) StartBossTest();
     }
+}
+
+void App::StartBossTest() {
+    if (state_.screen != ScreenState::Map || state_.map.nodes.empty()) {
+        SetNotice(u8"Boss 測試僅能從有效地圖啟動。", 3.0);
+        return;
+    }
+    const auto boss = std::find_if(state_.map.nodes.begin(), state_.map.nodes.end(),
+        [](const MapNode& node) { return node.type == NodeType::Boss; });
+    if (boss == state_.map.nodes.end()) {
+        SetNotice(u8"目前地圖找不到 Boss 節點。", 3.0);
+        return;
+    }
+
+    debugBossStateSnapshot_ = state_;
+    debugBossEngineSnapshot_ = combatEngine_;
+    debugBossTestActive_ = true;
+    state_.map.currentNodeId = boss->id;
+    if (MapNode* currentBoss = FindMapNode(state_.map, boss->id)) {
+        currentBoss->visited = true;
+        currentBoss->cleared = false;
+    }
+    Rng debugRng(state_.seed + "-debug-boss");
+    combatEngine_.StartCombat(state_, NodeType::Boss, debugRng);
+    state_.screen = ScreenState::Combat;
+    SetNotice(u8"Boss 測試戰開始；退出後會恢復原進度，不會寫入存檔。", 4.0);
+}
+
+void App::RestoreDebugBossTest() {
+    if (!debugBossTestActive_) return;
+    state_ = std::move(debugBossStateSnapshot_);
+    combatEngine_ = debugBossEngineSnapshot_;
+    combatView_ = CombatView{};
+    pendingNodeId_ = -1;
+    debugBossTestActive_ = false;
+    SetNotice(u8"Boss 測試結束，已恢復測試前進度。", 3.0);
 }
 
 void App::StartNewRun(ClassId classId, const std::string& seed) {
@@ -516,6 +546,12 @@ void App::CompleteCurrentNode() {
 
 void App::HandleCombatVictory() {
     Sound::play(SoundEvent::Victory);
+    if (debugBossTestActive_) {
+        state_.screen = ScreenState::Victory;
+        pendingNodeId_ = -1;
+        SetNotice(u8"Boss 測試戰勝利；選擇恢復即可保留原本存檔。", 4.0);
+        return;
+    }
     const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
     const NodeType type = node != nullptr ? node->type : NodeType::Combat;
 
@@ -545,6 +581,11 @@ void App::HandleCombatVictory() {
 
 void App::HandleCombatDefeat() {
     state_.screen = ScreenState::GameOver;
+    if (debugBossTestActive_) {
+        pendingNodeId_ = -1;
+        SetNotice(u8"Boss 測試戰失敗；選擇恢復即可保留原本存檔。", 4.0);
+        return;
+    }
     pendingNodeId_ = -1;
     SaveGame(state_);
     SetNotice(u8"行動人員陣亡，任務已終止。", 5.0);
