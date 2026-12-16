@@ -108,8 +108,10 @@ void App::Draw() {
 
     const bool modalWasOpen = modals_.IsOpen();
     if (modalWasOpen) {
+        SetHitboxInputEnabled(true);
         DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(Theme::Background, 0.72f));
     } else {
+        SetHitboxInputEnabled(!state_.showF1Overlay && !state_.showF2Console);
         switch (state_.screen) {
             case ScreenState::Title:
                 DrawMainMenu();
@@ -131,8 +133,12 @@ void App::Draw() {
         }
     }
 
-    if (modalWasOpen) HandleModalAction(modals_.Draw(state_));
-    DrawDebugOverlays();
+    if (modalWasOpen) {
+        HandleModalAction(modals_.Draw(state_));
+    } else {
+        SetHitboxInputEnabled(true);
+        DrawDebugOverlays();
+    }
 
     if (!notice_.empty() && GetTime() < noticeUntil_) {
         const float width = static_cast<float>(GetScreenWidth());
@@ -141,6 +147,7 @@ void App::Draw() {
                   16.0f, Theme::Amber);
     }
     drawFX();
+    SetHitboxInputEnabled(true);
     SetHitboxInputOffset({0.0f, 0.0f});
     EndMode2D();
 }
@@ -473,7 +480,11 @@ bool App::ContinueRun() {
         return false;
     }
     loaded.audio = state_.audio;
-    loaded.screen = ScreenState::Map;
+    const MapNode* loadedNode = FindMapNode(loaded.map, loaded.map.currentNodeId);
+    if (loaded.player.hp <= 0) loaded.screen = ScreenState::GameOver;
+    else if (loadedNode != nullptr && loadedNode->type == NodeType::Boss && loadedNode->cleared) {
+        loaded.screen = ScreenState::Victory;
+    } else loaded.screen = ScreenState::Map;
     loaded.showF1Overlay = false;
     loaded.showF2Console = false;
     state_ = std::move(loaded);
@@ -484,6 +495,10 @@ bool App::ContinueRun() {
     pendingNodeId_ = -1;
     seedInputFocused_ = false;
     hasContinueSave_ = true;
+    if (state_.screen == ScreenState::Map && state_.player.nextExp > 0 &&
+        state_.player.exp >= state_.player.nextExp) {
+        OpenPendingLevelUp();
+    }
     SetNotice(u8"行動進度已載入。", 3.0);
     return true;
 }
@@ -555,15 +570,16 @@ void App::HandleCombatVictory() {
     const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
     const NodeType type = node != nullptr ? node->type : NodeType::Combat;
 
-    // Experience and supply rewards scale with encounter difficulty.
-    int expReward = 25;
-    int moneyReward = 15;
+    // Rewards rise with route depth so later shops remain viable after stronger fights.
+    const int depth = node != nullptr ? std::clamp(node->layer - 1, 0, 7) : 0;
+    int expReward = 25 + depth * 5;
+    int moneyReward = 25 + depth * 4;
     if (type == NodeType::Elite) {
-        expReward = 50;
-        moneyReward = 35;
+        expReward = 50 + depth * 8;
+        moneyReward = 50 + depth * 8;
     } else if (type == NodeType::Boss) {
-        expReward = 100;
-        moneyReward = 60;
+        expReward = 125;
+        moneyReward = 100;
     }
     const long long awarded = std::max(0LL, static_cast<long long>(expReward));
     state_.player.exp = static_cast<int>(std::min<long long>(std::numeric_limits<int>::max(),
@@ -600,8 +616,8 @@ bool App::OpenPendingLevelUp() {
     state_.player.nextExp = static_cast<int>(std::min<long long>(nextThreshold,
         std::numeric_limits<int>::max()));
     modals_.OpenLevelUp(state_);
-    const StorageResult saved = SaveGame(state_);
-    if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+    // Persist after the player selects a perk. A crash while the choice is open
+    // must not consume the level-up without granting its reward.
     return true;
 }
 

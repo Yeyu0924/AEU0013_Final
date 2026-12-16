@@ -71,10 +71,7 @@ public:
 
     // Called after winning an elite battle when the player owns the elite_intelligence
     // perk; the bonus is consumed by the next StartCombat as extra opening-hand cards.
-    void GrantEliteWinDrawBonus(const GameState& state);
-
-private:
-    int pendingEliteDrawBonus_ = 0;
+    void GrantEliteWinDrawBonus(GameState& state);
 };
 
 } // namespace pz

@@ -59,6 +59,7 @@ float gShakeIntensity = 0.0f;
 float gShakeElapsed = 0.0f;
 float gShakeDuration = 0.0f;
 Vector2 gHitboxInputOffset{0.0f, 0.0f};
+bool gHitboxInputEnabled = true;
 
 bool ReadBigEndian16(const unsigned char* data, std::size_t size, std::size_t offset,
                      std::uint16_t& value) {
@@ -442,13 +443,21 @@ void SetHitboxInputOffset(Vector2 offset) {
     gHitboxInputOffset = offset;
 }
 
+void SetHitboxInputEnabled(bool enabled) {
+    gHitboxInputEnabled = enabled;
+}
+
+bool HitboxInputEnabled() {
+    return gHitboxInputEnabled;
+}
+
 Vector2 HitboxMousePosition() {
     const Vector2 mouse = GetMousePosition();
     return {mouse.x + gHitboxInputOffset.x, mouse.y + gHitboxInputOffset.y};
 }
 
 bool HitboxContains(Rectangle bounds, Vector2 point) {
-    return CheckCollisionPointRec(point, bounds);
+    return gHitboxInputEnabled && CheckCollisionPointRec(point, bounds);
 }
 
 bool HitboxHovered(Rectangle bounds) {

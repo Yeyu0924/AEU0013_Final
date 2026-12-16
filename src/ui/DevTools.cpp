@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,16 @@ bool HasStatus(const std::vector<StatusEffect>& statuses, StatusType wanted) {
     return std::any_of(statuses.begin(), statuses.end(), [wanted](const StatusEffect& status) {
         return status.type == wanted && status.stacks > 0 && status.duration > 0;
     });
+}
+
+int AmmoCapacity(const PlayerState& player) {
+    int capacity = player.maxAmmo;
+    for (const std::string& accessoryId : player.accessoryIds) {
+        if (const AccessoryDef* accessory = GetAccessoryDef(accessoryId)) {
+            capacity += accessory->ammoBonus;
+        }
+    }
+    return std::max(0, capacity);
 }
 
 std::string CardList(const std::vector<CardInstance>& cards, bool reverseOrder = false) {
@@ -155,9 +166,9 @@ void DrawCombatMonitor(const GameState& state) {
     DrawPanel({x, y, width, height}, true);
 
     Label("F1 // COMBAT TELEMETRY", {x + 12.0f, y + 8.0f}, 15.0f, Theme::Green);
-    Label(TextFormat("FSM %s  TURN %d  AP %d/%d  AMMO %d/%d",
-                     CombatPhaseName(combat.phase), combat.turnNumber, combat.ap, combat.maxAp,
-                     state.player.ammo, state.player.maxAmmo),
+    Label(TextFormat("FSM %s  DEPTH %d  TURN %d  AP %d/%d  AMMO %d/%d",
+                     CombatPhaseName(combat.phase), combat.depth, combat.turnNumber,
+                     combat.ap, combat.maxAp, state.player.ammo, state.player.maxAmmo),
           {x + 12.0f, y + 30.0f}, 11.0f, Theme::Text);
     Label(TextFormat("DECK DRAW %d | HAND %d | DISCARD %d | EXHAUST %d",
                      static_cast<int>(combat.pile.drawPile.size()),
@@ -292,15 +303,18 @@ DevToolAction DevTools::DrawF2(GameState& state, Rng& rng) {
         hasRunTests_ = true;
     }
     if (DrawButton({x + 12.0f, y + 80.0f, (width - 30.0f) * 0.5f, 34.0f}, u8"金錢 +100")) {
-        state.player.money = state.player.money > 2147483547
-            ? 2147483647 : state.player.money + 100;
+        state.player.money = state.player.money > std::numeric_limits<int>::max() - 100
+            ? std::numeric_limits<int>::max() : state.player.money + 100;
     }
     if (DrawButton({x + 18.0f + (width - 30.0f) * 0.5f, y + 80.0f,
                     (width - 30.0f) * 0.5f, 34.0f}, u8"回滿生命／護甲／彈藥")) {
         state.player.hp = std::max(0, state.player.maxHp);
         state.player.armor = std::max(0, state.player.maxArmor);
-        state.player.ammo = std::max(0, state.player.maxAmmo);
-        if (state.screen == ScreenState::Combat) state.combat.ap = state.combat.maxAp;
+        state.player.ammo = AmmoCapacity(state.player);
+        if (state.screen == ScreenState::Combat &&
+            state.combat.phase == CombatPhase::PlayerTurn) {
+            state.combat.ap = state.combat.maxAp;
+        }
     }
 
     const bool mayDrawCombat = state.screen == ScreenState::Combat &&

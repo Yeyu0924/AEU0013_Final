@@ -25,7 +25,7 @@ namespace pz {
 namespace {
 
 constexpr std::array<char, 4> kMagic{{'P', 'Z', 'S', 'V'}};
-constexpr std::uint32_t kSaveVersion = 2;
+constexpr std::uint32_t kSaveVersion = 3;
 constexpr const char* kSettingsMagic = "PZCFG";
 constexpr std::size_t kMaxSaveBytes = 16U * 1024U * 1024U;
 constexpr std::uint32_t kMaxCollectionSize = 100000U;
@@ -393,7 +393,8 @@ StorageResult SaveGame(const GameState& state, const std::filesystem::path& path
     if (!ValidatePlayerReferences(state.player, &playerError)) {
         return {false, "refusing to save invalid player state: " + playerError};
     }
-    if (state.stats.kills < 0 || state.stats.turnsTaken < 0 || state.stats.nodesCleared < 0) {
+    if (state.stats.kills < 0 || state.stats.turnsTaken < 0 || state.stats.nodesCleared < 0 ||
+        state.stats.pendingEliteDrawBonus < 0) {
         return {false, "refusing to save invalid run statistics"};
     }
     if (state.map.nodes.empty()) {
@@ -412,6 +413,7 @@ StorageResult SaveGame(const GameState& state, const std::filesystem::path& path
         payload.Integer<std::int32_t>(state.stats.kills);
         payload.Integer<std::int32_t>(state.stats.turnsTaken);
         payload.Integer<std::int32_t>(state.stats.nodesCleared);
+        payload.Integer<std::int32_t>(state.stats.pendingEliteDrawBonus);
         if (payload.bytes.size() > kMaxSaveBytes - 24U) return {false, "save data exceeds size limit"};
 
         std::vector<std::uint8_t> file(kMagic.begin(), kMagic.end());
@@ -439,7 +441,7 @@ StorageResult LoadGame(GameState& state, const std::filesystem::path& path) {
     std::uint64_t expectedChecksum = 0;
     if (!ReadU32(file, offset, version) || !ReadU64(file, offset, payloadLength) ||
         !ReadU64(file, offset, expectedChecksum)) return {false, "truncated save-file header"};
-    if (version != 1U && version != kSaveVersion) return {false, "unsupported save-file version"};
+    if (version < 1U || version > kSaveVersion) return {false, "unsupported save-file version"};
     if (payloadLength != file.size() - offset) return {false, "save-file length does not match header"};
     if (Checksum(file.data() + offset, static_cast<std::size_t>(payloadLength)) != expectedChecksum) {
         return {false, "save-file checksum mismatch"};
@@ -451,12 +453,21 @@ StorageResult LoadGame(GameState& state, const std::filesystem::path& path) {
     if (!reader.String(loaded.seed) || !ReadMap(reader, loaded.map) ||
         !ReadPlayer(reader, loaded.player, version) ||
         !reader.Integer(loaded.stats.kills) || !reader.Integer(loaded.stats.turnsTaken) ||
-        !reader.Integer(loaded.stats.nodesCleared) || reader.offset != payload.size()) {
+        !reader.Integer(loaded.stats.nodesCleared)) {
         return {false, "save-file payload is malformed"};
     }
+    if (version >= 3U) {
+        if (!reader.Integer(loaded.stats.pendingEliteDrawBonus)) {
+            return {false, "save-file payload is malformed"};
+        }
+    } else {
+        loaded.stats.pendingEliteDrawBonus = 0;
+    }
+    if (reader.offset != payload.size()) return {false, "save-file payload is malformed"};
     std::string playerError;
     if (!ValidatePlayerReferences(loaded.player, &playerError) || loaded.stats.kills < 0 ||
-        loaded.stats.turnsTaken < 0 || loaded.stats.nodesCleared < 0) {
+        loaded.stats.turnsTaken < 0 || loaded.stats.nodesCleared < 0 ||
+        loaded.stats.pendingEliteDrawBonus < 0) {
         return {false, "save-file contains invalid player or run statistics: " + playerError};
     }
     state.seed = std::move(loaded.seed);
