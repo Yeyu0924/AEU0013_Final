@@ -471,7 +471,7 @@ void TestCombat() {
                 "AllEnemies damage must skip dead enemies");
     }
 
-    // --- QuickShot: free basic attack rules. ---
+    // --- QuickShot: AP/ammo costs, weapon damage, and critical hits. ---
     {
         GameState state = MakeCombatTestState();
         Rng rng("combat-quickshot-test");
@@ -483,7 +483,13 @@ void TestCombat() {
                 "quick shot must succeed");
         Require(combat.enemies[0].hp == 36 && state.player.ammo == 5,
                 "quick shot must deal two damage for one ammo");
-        Require(combat.ap == 3, "quick shot must not spend AP");
+        Require(combat.ap == 2, "quick shot must spend one AP");
+
+        state.player.weaponId = "sniper_50cal";
+        state.player.perkIds.assign(20U, "deadeye"); // Clamp the test crit chance to 100%.
+        Require(engine.QuickShot(state, 0, rng) == CombatActionResult::QuickShot &&
+                    combat.enemies[0].hp == 15 && state.player.ammo == 4 && combat.ap == 1,
+                "quick shot must include weapon damage and apply a critical hit");
 
         combat.enemies[0].hp = 0;
         Require(engine.QuickShot(state, 0, rng) == CombatActionResult::Invalid,
@@ -496,10 +502,71 @@ void TestCombat() {
                 "quick shot must require ammo");
 
         state.player.ammo = 1;
+        combat.ap = 0;
+        Require(engine.QuickShot(state, 0, rng) == CombatActionResult::Invalid &&
+                    state.player.ammo == 1,
+                "quick shot must reject insufficient AP without spending ammo");
+        combat.ap = 1;
         Require(engine.QuickShot(state, 0, rng) == CombatActionResult::Victory,
                 "a killing quick shot must end the combat");
         Require(combat.phase == CombatPhase::Victory && CombatEngine::IsOver(combat),
                 "victory must set the combat phase");
+    }
+
+    // --- Quick reload and the four tactical consumable effects. ---
+    {
+        GameState state = MakeCombatTestState();
+        Rng rng("combat-supply-test");
+        engine.StartCombat(state, NodeType::Combat, rng);
+        CombatState& combat = state.combat;
+        combat.enemies = {MakeTestEnemy("rifleman")};
+        state.player.ammo = 0;
+        Require(engine.Reload(state) == CombatActionResult::Reloaded && state.player.ammo == 6 &&
+                    combat.ap == 2,
+                "quick reload must refill ammo for one AP");
+        combat.ap = 0;
+        state.player.ammo = 0;
+        Require(engine.Reload(state) == CombatActionResult::Invalid && state.player.ammo == 0,
+                "quick reload must reject insufficient AP");
+
+        state.player.hp = 50;
+        state.player.maxArmor = 20;
+        state.player.armor = 0;
+        state.player.consumables = {"medkit", "armor_plate"};
+        Require(engine.UseConsumable(state, 0) == CombatActionResult::ConsumableUsed &&
+                    state.player.hp == 75 && state.player.consumables.size() == 1,
+                "medkit must heal and be consumed");
+        Require(engine.UseConsumable(state, 0) == CombatActionResult::ConsumableUsed &&
+                    state.player.armor == 18 && state.player.consumables.empty(),
+                "armor plate must restore armor and be consumed");
+
+        combat.enemies = {MakeTestEnemy("shield_bearer")};
+        state.player.consumables = {"frag_grenade_item"};
+        Require(engine.UseConsumable(state, 0) == CombatActionResult::ConsumableUsed &&
+                    combat.enemies[0].armor == 0 && combat.enemies[0].hp == 41 &&
+                    state.player.consumables.empty(),
+                "frag grenade must deal AoE damage through armor and be consumed");
+
+        combat.enemies = {MakeTestEnemy("scout_sniper")};
+        combat.enemies[0].patternIndex = 1;
+        combat.enemies[0].currentIntent = GetEnemyDef("scout_sniper")->pattern[1];
+        combat.enemies[0].isCharging = true;
+        state.player.hp = state.player.maxHp;
+        state.player.armor = 0;
+        state.player.consumables = {"flashbang_item"};
+        Require(engine.UseConsumable(state, 0) == CombatActionResult::ConsumableUsed &&
+                    !combat.enemies[0].isCharging,
+                "flashbang must interrupt a charge immediately");
+        Require(engine.EndTurn(state, rng) == CombatActionResult::TurnEnded &&
+                    state.player.hp == state.player.maxHp && combat.enemies[0].patternIndex == 2,
+                "flashbang must make the enemy skip its next action");
+
+        combat.enemies = {MakeTestEnemy("rifleman")};
+        combat.enemies[0].hp = 10;
+        state.player.consumables = {"frag_grenade_item"};
+        Require(engine.UseConsumable(state, 0) == CombatActionResult::Victory &&
+                    combat.phase == CombatPhase::Victory,
+                "lethal consumable damage must end combat immediately");
     }
 
     // --- EndTurn: hand discard, enemy intents, pattern cycling, new turn. ---
@@ -657,7 +724,7 @@ void TestCombat() {
         Require(combat.enemies.size() == 4, "summons must respect the four-enemy cap");
     }
 
-    // --- Blinded: weakens attacks and interrupts HeavyCharge. ---
+    // --- Blinded: skips the intent and interrupts a HeavyCharge. ---
     {
         GameState state = MakeCombatTestState();
         Rng rng("combat-blinded-test");
@@ -670,22 +737,21 @@ void TestCombat() {
 
         Require(engine.EndTurn(state, rng) == CombatActionResult::TurnEnded,
                 "EndTurn must resolve the enemy turn");
-        Require(state.player.hp == 75, "blinded must weaken the attack to five damage");
+        Require(state.player.hp == 80 && combat.enemies[0].patternIndex == 1,
+                "blinded must skip the current intent and advance the pattern");
 
-        // A charge begun while blinded is interrupted and the pattern advances.
         Require(engine.EndTurn(state, rng) == CombatActionResult::TurnEnded,
                 "EndTurn must resolve the enemy turn");
         Require(!combat.enemies[0].isCharging && combat.enemies[0].patternIndex == 2,
-                "blinded must interrupt the charge without dealing damage");
-        Require(state.player.hp == 75, "an interrupted charge must not deal damage");
+                "blinded must skip a HeavyCharge intent");
+        Require(state.player.hp == 80, "a skipped intent must not deal damage");
 
-        // A charge already in progress is also interrupted.
         combat.enemies[0].isCharging = true;
         combat.enemies[0].statuses = {{StatusType::Blinded, 1, 1}};
         Require(engine.EndTurn(state, rng) == CombatActionResult::TurnEnded,
                 "EndTurn must resolve the enemy turn");
-        Require(!combat.enemies[0].isCharging && state.player.hp == 75,
-                "blinded must interrupt a charge in progress");
+        Require(!combat.enemies[0].isCharging && state.player.hp == 80,
+                "blinded must interrupt an existing charge and skip the action");
         Require(combat.enemies[0].statuses.empty(), "blinded must expire");
     }
 
