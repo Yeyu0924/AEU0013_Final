@@ -25,6 +25,10 @@ enum class CombatViewResult {
 class CombatView {
 public:
     CombatViewResult Draw(GameState& state, CombatEngine& engine, Rng& rng);
+
+private:
+    int viewedPile_ = 0; // 0: closed, 1: draw pile, 2: discard pile
+    float handScrollOffset_ = 0.0f;
 };
 
 } // namespace pz
