@@ -97,6 +97,15 @@ void App::HandleInput() {
 }
 
 void App::Draw() {
+    const Vector2 shake = getShakeOffset();
+    Camera2D camera{};
+    camera.target = shake;
+    camera.offset = {0.0f, 0.0f};
+    camera.rotation = 0.0f;
+    camera.zoom = 1.0f;
+    BeginMode2D(camera);
+    SetHitboxInputOffset(shake);
+
     const bool modalWasOpen = modals_.IsOpen();
     if (modalWasOpen) {
         DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(Theme::Background, 0.72f));
@@ -132,6 +141,8 @@ void App::Draw() {
                   16.0f, Theme::Amber);
     }
     drawFX();
+    SetHitboxInputOffset({0.0f, 0.0f});
+    EndMode2D();
 }
 
 void App::DrawMainMenu() {
@@ -161,6 +172,28 @@ void App::DrawMainMenu() {
         seedInputFocused_ = false;
     }
     DrawLabel(u8"僅限英文字母與數字", {552.0f, 113.0f}, 14.0f, Theme::MutedText);
+    DrawLabel(u8"音效", {screenWidth - 420.0f, 113.0f}, 15.0f, Theme::MutedText);
+    if (DrawButton({screenWidth - 366.0f, 101.0f, 104.0f, 42.0f},
+                   state_.audio.muted ? u8"靜音中" : u8"音效開啟")) {
+        state_.audio.muted = !state_.audio.muted;
+        Sound::setSettings(state_.audio);
+        const StorageResult saved = SaveSettings(state_.audio);
+        if (!saved) SetNotice(std::string("SETTINGS WARNING: ") + saved.message);
+    }
+    if (DrawButton({screenWidth - 252.0f, 101.0f, 42.0f, 42.0f}, "-")) {
+        state_.audio.masterVolume = std::max(0.0f, state_.audio.masterVolume - 0.1f);
+        Sound::setSettings(state_.audio);
+        const StorageResult saved = SaveSettings(state_.audio);
+        if (!saved) SetNotice(std::string("SETTINGS WARNING: ") + saved.message);
+    }
+    if (DrawButton({screenWidth - 202.0f, 101.0f, 42.0f, 42.0f}, "+")) {
+        state_.audio.masterVolume = std::min(1.0f, state_.audio.masterVolume + 0.1f);
+        Sound::setSettings(state_.audio);
+        const StorageResult saved = SaveSettings(state_.audio);
+        if (!saved) SetNotice(std::string("SETTINGS WARNING: ") + saved.message);
+    }
+    DrawLabel(TextFormat("%d%%", static_cast<int>(state_.audio.masterVolume * 100.0f + 0.5f)),
+              {screenWidth - 148.0f, 113.0f}, 15.0f, Theme::Amber);
 
     const float cardY = 166.0f;
     const float cardHeight = 350.0f;
@@ -349,6 +382,7 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
 
     try {
         GameState fresh;
+        fresh.audio = state_.audio;
         fresh.seed = seed;
         fresh.screen = ScreenState::Map;
         fresh.map = GenerateDagMap(seed);
@@ -382,6 +416,8 @@ void App::StartNewRun(ClassId classId, const std::string& seed) {
         DrawCards(fresh.combat.pile, 5U, rng);
 
         state_ = std::move(fresh);
+        combatEngine_ = CombatEngine{};
+        combatView_ = CombatView{};
         combatRng_ = Rng(seed + "-combat");
         pendingNodeId_ = -1;
         seedInputFocused_ = false;
@@ -406,10 +442,13 @@ bool App::ContinueRun() {
         SetNotice(std::string("LOAD FAILED: ") + result.message, 5.0);
         return false;
     }
+    loaded.audio = state_.audio;
     loaded.screen = ScreenState::Map;
     loaded.showF1Overlay = false;
     loaded.showF2Console = false;
     state_ = std::move(loaded);
+    combatEngine_ = CombatEngine{};
+    combatView_ = CombatView{};
     combatRng_ = Rng(state_.seed + "-combat");
     seedInput_ = state_.seed;
     pendingNodeId_ = -1;
@@ -441,6 +480,7 @@ void App::OpenCurrentNode() {
     pendingNodeId_ = node->id;
     if (node->type == NodeType::Combat || node->type == NodeType::Elite || node->type == NodeType::Boss) {
         combatEngine_.StartCombat(state_, node->type, combatRng_);
+        Sound::play(SoundEvent::CardDraw);
         state_.screen = ScreenState::Combat;
     } else {
         state_.screen = ScreenState::Map;

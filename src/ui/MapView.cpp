@@ -1,6 +1,7 @@
 ﻿#include "ui/MapView.hpp"
 
 #include "engine/DagMap.hpp"
+#include "engine/Sound.hpp"
 #include "ui/Renderer.hpp"
 
 #include <algorithm>
@@ -134,7 +135,7 @@ int DrawMapView(const DagMapData& map) {
         }
     }
 
-    const Vector2 mouse = GetMousePosition();
+    const Vector2 mouse = HitboxMousePosition();
     int hoveredNodeId = -1;
     int selectedNodeId = -1;
     const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * 4.0f);
@@ -168,6 +169,7 @@ int DrawMapView(const DagMapData& map) {
         }
         DrawNodeIcon(node.type, item.center, iconSize, tint);
         if (hovered && clickable && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            Sound::play(SoundEvent::UiClick);
             selectedNodeId = node.id;
         }
     }

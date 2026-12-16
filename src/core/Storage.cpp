@@ -1,5 +1,6 @@
 ﻿#include "core/Storage.hpp"
 
+#include "data/GameData.hpp"
 #include "engine/DagMap.hpp"
 
 #include <algorithm>
@@ -327,6 +328,57 @@ StorageResult ReadFile(const std::filesystem::path& path, std::vector<std::uint8
     return {true, "ok"};
 }
 
+bool ValidatePlayerReferences(const PlayerState& player, std::string* error) {
+    const auto fail = [error](const std::string& message) {
+        if (error != nullptr) *error = message;
+        return false;
+    };
+    if (GetClassDef(player.classId) == nullptr ||
+        (!player.weaponId.empty() && GetWeaponDef(player.weaponId) == nullptr) ||
+        (!player.armorId.empty() && GetArmorDef(player.armorId) == nullptr)) {
+        return fail("player references an unknown class or equipped item");
+    }
+    for (const std::string& id : player.accessoryIds) {
+        if (GetAccessoryDef(id) == nullptr) return fail("player references an unknown accessory");
+    }
+    for (const std::string& id : player.ownedWeaponIds) {
+        if (GetWeaponDef(id) == nullptr) return fail("inventory references an unknown weapon");
+    }
+    for (const std::string& id : player.ownedArmorIds) {
+        if (GetArmorDef(id) == nullptr) return fail("inventory references unknown armor");
+    }
+    for (const std::string& id : player.ownedAccessoryIds) {
+        if (GetAccessoryDef(id) == nullptr) return fail("inventory references an unknown accessory");
+    }
+    for (const std::string& id : player.consumables) {
+        if (GetConsumableDef(id) == nullptr) return fail("inventory references an unknown consumable");
+    }
+    for (const std::string& id : player.perkIds) {
+        if (GetPerkDef(id) == nullptr) return fail("player references an unknown perk");
+    }
+    for (const CardInstance& card : player.masterDeck) {
+        const CardDef* definition = GetCardDef(card.cardId);
+        if (definition == nullptr || (card.upgraded && !definition->upgrade.available)) {
+            return fail("deck references an unknown or un-upgradable card");
+        }
+    }
+
+    const long long maxHp = player.maxHp;
+    const long long maxArmor = player.maxArmor;
+    long long ammoCapacity = player.maxAmmo;
+    for (const std::string& id : player.accessoryIds) {
+        ammoCapacity += GetAccessoryDef(id)->ammoBonus;
+    }
+    if (player.level < 1 || player.exp < 0 || player.nextExp < 1 || maxHp < 1 ||
+        player.hp < 0 || player.hp > maxHp || maxArmor < 0 || player.armor < 0 ||
+        player.armor > maxArmor || player.maxAmmo < 1 || player.ammo < 0 ||
+        player.ammo > ammoCapacity || player.money < 0) {
+        return fail("player stats are outside their legal ranges");
+    }
+    if (error != nullptr) error->clear();
+    return true;
+}
+
 std::string Trim(const std::string& value) {
     const std::size_t first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
@@ -337,10 +389,12 @@ std::string Trim(const std::string& value) {
 } // namespace
 
 StorageResult SaveGame(const GameState& state, const std::filesystem::path& path) {
-    if (state.player.level < 1 || state.player.maxHp < 1 || state.player.hp < 0 ||
-        state.player.maxArmor < 0 || state.player.armor < 0 || state.player.maxAmmo < 0 ||
-        state.player.ammo < 0 || state.player.money < 0) {
-        return {false, "refusing to save invalid player state"};
+    std::string playerError;
+    if (!ValidatePlayerReferences(state.player, &playerError)) {
+        return {false, "refusing to save invalid player state: " + playerError};
+    }
+    if (state.stats.kills < 0 || state.stats.turnsTaken < 0 || state.stats.nodesCleared < 0) {
+        return {false, "refusing to save invalid run statistics"};
     }
     if (state.map.nodes.empty()) {
         if (state.map.layerCount != kDagMapLayerCount || state.map.currentNodeId != -1) {
@@ -399,6 +453,11 @@ StorageResult LoadGame(GameState& state, const std::filesystem::path& path) {
         !reader.Integer(loaded.stats.kills) || !reader.Integer(loaded.stats.turnsTaken) ||
         !reader.Integer(loaded.stats.nodesCleared) || reader.offset != payload.size()) {
         return {false, "save-file payload is malformed"};
+    }
+    std::string playerError;
+    if (!ValidatePlayerReferences(loaded.player, &playerError) || loaded.stats.kills < 0 ||
+        loaded.stats.turnsTaken < 0 || loaded.stats.nodesCleared < 0) {
+        return {false, "save-file contains invalid player or run statistics: " + playerError};
     }
     state.seed = std::move(loaded.seed);
     state.map = std::move(loaded.map);

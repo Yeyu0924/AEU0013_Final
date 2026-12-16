@@ -30,6 +30,8 @@ bool DrawButton(Rectangle bounds, const char* label, bool enabled = true);
 void DrawHealthArmorBar(Rectangle bounds, int hp, int maxHp, int armor, int maxArmor);
 void DrawNodeIcon(NodeType type, Vector2 center, float size, Color tint = WHITE);
 
+void SetHitboxInputOffset(Vector2 offset);
+Vector2 HitboxMousePosition();
 bool HitboxContains(Rectangle bounds, Vector2 point);
 bool HitboxHovered(Rectangle bounds);
 bool HitboxClicked(Rectangle bounds, int mouseButton = MOUSE_BUTTON_LEFT);

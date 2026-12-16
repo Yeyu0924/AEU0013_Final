@@ -3,6 +3,7 @@
 #include "core/Rng.hpp"
 #include "data/GameData.hpp"
 #include "engine/DeckEngine.hpp"
+#include "engine/Sound.hpp"
 #include "ui/Renderer.hpp"
 
 #include <algorithm>
@@ -80,6 +81,11 @@ int WeaponAmmoCapacity(const PlayerState& player, const WeaponDef& weapon) {
         const PerkDef* perk = GetPerkDef(id);
         if (perk != nullptr && perk->effect == PerkEffect::MaxAmmo) capacity += perk->magnitude;
     }
+    return std::max(0, capacity);
+}
+
+int CurrentAmmoCapacity(const PlayerState& player) {
+    int capacity = player.maxAmmo;
     for (const std::string& id : player.accessoryIds) {
         const AccessoryDef* accessory = GetAccessoryDef(id);
         if (accessory != nullptr) capacity += accessory->ammoBonus;
@@ -257,9 +263,11 @@ bool Modals::Purchase(GameState& state, Offer& offer) {
             player.money -= price;
             player.ownedWeaponIds.push_back(item->id);
             player.weaponId = item->id;
-            const int oldMax = player.maxAmmo;
+            const int oldCapacity = CurrentAmmoCapacity(player);
             player.maxAmmo = WeaponAmmoCapacity(player, *item);
-            player.ammo = std::min(player.maxAmmo, player.ammo + std::max(0, player.maxAmmo - oldMax));
+            const int newCapacity = CurrentAmmoCapacity(player);
+            player.ammo = std::min(newCapacity,
+                player.ammo + std::max(0, newCapacity - oldCapacity));
             offer.purchased = true;
             return true;
         }
@@ -286,7 +294,7 @@ bool Modals::Purchase(GameState& state, Offer& offer) {
             if (player.accessoryIds.size() < 3U) player.accessoryIds.push_back(item->id);
             const WeaponDef* weapon = GetWeaponDef(player.weaponId);
             if (weapon != nullptr) player.maxAmmo = WeaponAmmoCapacity(player, *weapon);
-            player.ammo = std::min(player.ammo, player.maxAmmo);
+            player.ammo = std::min(player.ammo, CurrentAmmoCapacity(player));
             offer.purchased = true;
             return true;
         }
@@ -508,6 +516,7 @@ void Modals::DrawEvent(GameState& state) {
         Label(option.label, panel.x + 44.0f, y + 13.0f, 19.0f, canPay ? Theme::Text : Theme::MutedText);
         Label(option.resultHint, panel.x + 44.0f, y + 50.0f, 15.0f, Theme::Amber);
         if (HitboxClicked({panel.x + 28.0f, y, panel.width - 56.0f, optionHeight}) && canPay) {
+            Sound::play(SoundEvent::UiClick);
             PlayerState& player = state.player;
             const int oldHp = player.hp;
             const std::int64_t hpAfter = static_cast<std::int64_t>(player.hp) + option.hpDelta;
@@ -589,10 +598,11 @@ void Modals::DrawSafehouse(GameState& state) {
         kind_ = Kind::SafehouseUpgrade;
         scrollOffset_ = 0.0f;
     }
-    const bool canMaintain = state.player.ammo < state.player.maxAmmo || state.player.armor < state.player.maxArmor;
+    const bool canMaintain = state.player.ammo < CurrentAmmoCapacity(state.player) ||
+        state.player.armor < state.player.maxArmor;
     if (DrawButton({x, top + 184.0f, width, buttonHeight}, u8"槍械保養：補滿彈匣並修復 6 點護甲",
                    canMaintain)) {
-        state.player.ammo = state.player.maxAmmo;
+        state.player.ammo = CurrentAmmoCapacity(state.player);
         state.player.armor = static_cast<int>(std::min<std::int64_t>(state.player.maxArmor,
             static_cast<std::int64_t>(state.player.armor) + 6));
         Close();
@@ -655,7 +665,7 @@ void Modals::ApplyPerk(GameState& state, const PerkDef& perk) {
             break;
         case PerkEffect::MaxAmmo: {
             player.maxAmmo += perk.magnitude;
-            player.ammo = std::min(player.maxAmmo, player.ammo + perk.magnitude);
+            player.ammo = std::min(CurrentAmmoCapacity(player), player.ammo + perk.magnitude);
             break;
         }
         case PerkEffect::StartingMoney:
@@ -723,10 +733,11 @@ void Modals::DrawEquipment(GameState& state) {
         Label(item->name, row.x + 8.0f, row.y + 3.0f, 14.0f, equipped ? Theme::Green : Theme::Text);
         Label(TextFormat("DMG +%d | MAG %d", item->bonusDamage, item->maxAmmo), row.x + 8.0f, row.y + 21.0f, 12.0f, Theme::MutedText);
         if (HitboxClicked(row) && !equipped) {
+            Sound::play(SoundEvent::UiClick);
             const int oldAmmo = state.player.ammo;
             state.player.weaponId = item->id;
             state.player.maxAmmo = WeaponAmmoCapacity(state.player, *item);
-            state.player.ammo = std::min(state.player.maxAmmo, oldAmmo);
+            state.player.ammo = std::min(CurrentAmmoCapacity(state.player), oldAmmo);
             action_ = ModalAction::StateChanged;
         }
     }
@@ -744,6 +755,7 @@ void Modals::DrawEquipment(GameState& state) {
         Label(TextFormat("ARM CAP %d | START %d", ArmorMaximum(state.player, *item), item->battleStartArmor),
               row.x + 8.0f, row.y + 21.0f, 12.0f, Theme::MutedText);
         if (HitboxClicked(row) && !equipped) {
+            Sound::play(SoundEvent::UiClick);
             state.player.armorId = item->id;
             state.player.maxArmor = ArmorMaximum(state.player, *item);
             state.player.armor = std::min(state.player.maxArmor, state.player.armor);
@@ -763,17 +775,18 @@ void Modals::DrawEquipment(GameState& state) {
         Label(item->name + (equipped ? u8" [已裝備]" : ""), row.x + 8.0f, row.y + 3.0f, 14.0f,
               equipped ? Theme::Green : Theme::Text);
         Label(item->description, row.x + 8.0f, row.y + 21.0f, 12.0f, Theme::MutedText);
-        if (HitboxClicked(row)) {
+        if (HitboxClicked(row) && (equipped || state.player.accessoryIds.size() < 3U)) {
+            Sound::play(SoundEvent::UiClick);
             if (equipped) {
                 state.player.accessoryIds.erase(std::remove(state.player.accessoryIds.begin(),
                     state.player.accessoryIds.end(), item->id), state.player.accessoryIds.end());
-            } else if (state.player.accessoryIds.size() < 3U) {
+            } else {
                 state.player.accessoryIds.push_back(item->id);
             }
             const WeaponDef* weapon = GetWeaponDef(state.player.weaponId);
             if (weapon != nullptr) {
                 state.player.maxAmmo = WeaponAmmoCapacity(state.player, *weapon);
-                state.player.ammo = std::min(state.player.ammo, state.player.maxAmmo);
+                state.player.ammo = std::min(state.player.ammo, CurrentAmmoCapacity(state.player));
             }
             action_ = ModalAction::StateChanged;
         }
@@ -792,7 +805,7 @@ void Modals::DrawEquipment(GameState& state) {
     const WeaponDef* currentWeapon = GetWeaponDef(state.player.weaponId);
     Label(TextFormat("EQUIPPED  DMG +%d | AMMO %d/%d | ARMOR %d/%d",
                      currentWeapon != nullptr ? currentWeapon->bonusDamage : 0,
-                     state.player.ammo, state.player.maxAmmo,
+                     state.player.ammo, CurrentAmmoCapacity(state.player),
                      state.player.armor, state.player.maxArmor),
           armorX + 6.0f, panel.y + panel.height - 58.0f, 14.0f, Theme::Cyan);
     if (DrawButton({panel.x + panel.width - 154.0f, panel.y + panel.height - 54.0f,

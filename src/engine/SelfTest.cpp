@@ -143,7 +143,7 @@ void TestStorage() {
     source.player.callsign = "TEST-01";
     source.player.hp = 53;
     source.player.money = 271;
-    source.player.masterDeck.push_back({42U, "test-card", true});
+    source.player.masterDeck.push_back({42U, "rifle_burst", true});
     source.stats.kills = 9;
     source.stats.nodesCleared = 2;
 

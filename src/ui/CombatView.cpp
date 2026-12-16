@@ -1,6 +1,7 @@
 ﻿#include "ui/CombatView.hpp"
 
 #include "data/GameData.hpp"
+#include "engine/Sound.hpp"
 #include "ui/Renderer.hpp"
 
 #include <algorithm>
@@ -143,7 +144,7 @@ std::string IntentHint(const EnemyInstance& enemy) {
     return intent.label;
 }
 
-// Mirrors the engine's ammo capacity: base max ammo + accessory bonuses.
+// Mirrors the engine's capacity: weapon/perk max ammo plus accessory bonuses.
 int AmmoCapacity(const PlayerState& player) {
     int capacity = player.maxAmmo;
     for (const std::string& accessoryId : player.accessoryIds) {
@@ -151,7 +152,7 @@ int AmmoCapacity(const PlayerState& player) {
             capacity += accessory->ammoBonus;
         }
     }
-    return capacity;
+    return std::max(0, capacity);
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +325,62 @@ void DrawPileOverlay(int pileType, const CombatState& combat, bool& close) {
             IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
 }
 
+void TriggerEnemyFeedback(const std::vector<EnemyInstance>& before,
+                          const std::vector<EnemyInstance>& after,
+                          const std::vector<Rectangle>& enemyRects,
+                          Vector2 muzzleStart) {
+    bool hit = false;
+    for (std::size_t index = 0; index < std::min(before.size(), after.size()); ++index) {
+        const int hpDamage = std::max(0, before[index].hp - after[index].hp);
+        const int armorDamage = std::max(0, before[index].armor - after[index].armor);
+        if (hpDamage == 0 && armorDamage == 0) continue;
+        hit = true;
+        const Rectangle bounds = index < enemyRects.size() ? enemyRects[index]
+            : Rectangle{muzzleStart.x - 12.0f, muzzleStart.y - 12.0f, 24.0f, 24.0f};
+        triggerHitFlash(bounds);
+        if (hpDamage > 0) {
+            addFloatingText(std::to_string(hpDamage),
+                {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f}, FloatingTextType::Damage);
+        } else {
+            addFloatingText(u8"格擋", {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f},
+                            FloatingTextType::Block);
+        }
+        triggerMuzzleFlash(muzzleStart,
+            {bounds.x + bounds.width * 0.5f, bounds.y + bounds.height * 0.5f});
+    }
+    if (hit) triggerScreenShake(5.0f, 0.16f);
+}
+
+bool HasNewCritical(const std::vector<std::string>& before,
+                    const std::vector<std::string>& after) {
+    const auto countCriticals = [](const std::vector<std::string>& log) {
+        return std::count_if(log.begin(), log.end(), [](const std::string& line) {
+            return line.find(u8"暴擊") != std::string::npos;
+        });
+    };
+    return countCriticals(after) > countCriticals(before);
+}
+
+void TriggerPlayerFeedback(int oldHp, int oldArmor, const PlayerState& player,
+                           Rectangle playerPanel) {
+    const int hpDamage = std::max(0, oldHp - player.hp);
+    const int armorDamage = std::max(0, oldArmor - player.armor);
+    if (armorDamage > 0) {
+        Sound::play(SoundEvent::ArmorHit);
+        triggerHitFlash(playerPanel);
+        addFloatingText(u8"護甲 -" + std::to_string(armorDamage),
+                        {playerPanel.x + playerPanel.width * 0.5f, playerPanel.y + 44.0f},
+                        FloatingTextType::Block);
+    }
+    if (hpDamage > 0) {
+        triggerHitFlash(playerPanel);
+        addFloatingText(u8"-" + std::to_string(hpDamage),
+                        {playerPanel.x + playerPanel.width * 0.5f, playerPanel.y + 44.0f},
+                        FloatingTextType::Damage);
+    }
+    if (hpDamage > 0 || armorDamage > 0) triggerScreenShake(7.0f, 0.2f);
+}
+
 } // namespace
 
 CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& rng) {
@@ -375,6 +432,7 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
                        static_cast<float>(handSize - 1U) * cardGap;
     }
     const float maxHandScroll = std::max(0.0f, contentWidth - handArea.width);
+    cardLift_.resize(handSize, 0.0f);
     if (HitboxHovered(handArea)) handScrollOffset_ -= GetMouseWheelMove() * 64.0f;
     handScrollOffset_ = std::clamp(handScrollOffset_, 0.0f, maxHandScroll);
     for (std::size_t i = 0; i < handSize; ++i) {
@@ -402,6 +460,63 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     const Rectangle discardPileButton{toolbar.x + toolbar.width - 118.0f, toolbar.y + 2.0f,
                                       108.0f, 26.0f};
 
+    const Vector2 muzzleStart{playerPanel.x + playerPanel.width * 0.5f,
+                              playerPanel.y + playerPanel.height * 0.5f};
+
+    const auto playCardWithFeedback = [&](std::size_t handIndex, std::size_t targetIndex) {
+        if (handIndex >= combat.pile.hand.size()) return;
+        const CardInstance instance = combat.pile.hand[handIndex];
+        const CardDef* definition = GetCardDef(instance.cardId);
+        const CardDef card = definition != nullptr
+            ? GetEffectiveCardDef(*definition, instance.upgraded) : CardDef{};
+        const std::vector<EnemyInstance> before = combat.enemies;
+        const std::vector<std::string> oldLog = combat.battleLog;
+        const int oldHp = state.player.hp;
+        const int oldArmor = state.player.armor;
+        const bool canDraw = !combat.pile.drawPile.empty() || !combat.pile.discardPile.empty();
+        const CombatActionResult result = engine.PlayCard(state, handIndex, targetIndex, rng);
+        if (result == CombatActionResult::Invalid) return;
+
+        Sound::play(SoundEvent::CardPlay);
+        if (definition != nullptr && card.damage > 0 && card.ammoCost > 0) {
+            if (const WeaponDef* weapon = GetWeaponDef(state.player.weaponId)) {
+                Sound::play(weapon->shotSound);
+            }
+        }
+        if (instance.cardId == "frag_grenade" || instance.cardId == "breaching_charge") {
+            Sound::play(SoundEvent::Explosion);
+        } else if (instance.cardId == "flashbang") {
+            Sound::play(SoundEvent::Flashbang);
+        }
+        if (card.drawCards > 0 && canDraw) Sound::play(SoundEvent::CardDraw);
+        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+        if (HasNewCritical(oldLog, combat.battleLog) && !enemyRects.empty()) {
+            const std::size_t index = std::min(targetIndex, enemyRects.size() - 1U);
+            addFloatingText(u8"暴擊！", {enemyRects[index].x + enemyRects[index].width * 0.5f,
+                enemyRects[index].y + 36.0f}, FloatingTextType::Critical);
+        }
+    };
+
+    const auto quickShotWithFeedback = [&](std::size_t targetIndex) {
+        const std::vector<EnemyInstance> before = combat.enemies;
+        const std::vector<std::string> oldLog = combat.battleLog;
+        const int oldHp = state.player.hp;
+        const int oldArmor = state.player.armor;
+        const CombatActionResult result = engine.QuickShot(state, targetIndex, rng);
+        if (result == CombatActionResult::Invalid) return;
+        if (const WeaponDef* weapon = GetWeaponDef(state.player.weaponId)) {
+            Sound::play(weapon->shotSound);
+        }
+        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+        if (targetIndex < enemyRects.size() && HasNewCritical(oldLog, combat.battleLog)) {
+            const Rectangle& bounds = enemyRects[targetIndex];
+            addFloatingText(u8"暴擊！", {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f},
+                            FloatingTextType::Critical);
+        }
+    };
+
     bool inputHandled = false;
     if (viewedPile_ != 0) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) viewedPile_ = 0;
@@ -418,10 +533,10 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
                 combat.selectedHandIndex = -1;
                 inputHandled = true;
             }
-            if (!inputHandled && HitboxContains(handArea, GetMousePosition())) {
+            if (!inputHandled && HitboxContains(handArea, HitboxMousePosition())) {
                 for (std::size_t i = 0; i < handSize; ++i) {
                     if (HitboxClicked(cardRects[i])) {
-                        engine.SelectCard(state, i);
+                        if (engine.SelectCard(state, i)) Sound::play(SoundEvent::UiClick);
                         inputHandled = true;
                         break;
                     }
@@ -431,24 +546,36 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
                 for (std::size_t i = 0; i < enemyCount; ++i) {
                     if (!HitboxClicked(enemyRects[i])) continue;
                     if (combat.selectedHandIndex >= 0) {
-                        engine.PlayCard(state, static_cast<std::size_t>(combat.selectedHandIndex), i, rng);
+                        playCardWithFeedback(static_cast<std::size_t>(combat.selectedHandIndex), i);
                     } else {
-                        engine.QuickShot(state, i, rng);
+                        quickShotWithFeedback(i);
                     }
                     inputHandled = true;
                     break;
                 }
             }
             if (!inputHandled && HitboxClicked(endTurnButton)) {
-                engine.EndTurn(state, rng);
+                const std::vector<EnemyInstance> before = combat.enemies;
+                const int oldHp = state.player.hp;
+                const int oldArmor = state.player.armor;
+                const CombatActionResult result = engine.EndTurn(state, rng);
+                if (result != CombatActionResult::Invalid) {
+                    if (result == CombatActionResult::TurnEnded) Sound::play(SoundEvent::CardDraw);
+                    TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+                    TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+                }
                 inputHandled = true;
             }
             if (!inputHandled && HitboxClicked(reloadButton)) {
-                engine.Reload(state);
+                if (engine.Reload(state) == CombatActionResult::Reloaded) {
+                    Sound::play(SoundEvent::Reload);
+                    addFloatingText(u8"換彈完成", {playerPanel.x + playerPanel.width * 0.5f,
+                        playerPanel.y + 44.0f}, FloatingTextType::Block);
+                }
                 inputHandled = true;
             }
             if (!inputHandled && needsConfirm && HitboxClicked(confirmButton)) {
-                engine.PlayCard(state, static_cast<std::size_t>(combat.selectedHandIndex), 0, rng);
+                playCardWithFeedback(static_cast<std::size_t>(combat.selectedHandIndex), 0);
                 inputHandled = true;
             }
             if (!inputHandled) {
@@ -462,7 +589,24 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
                         static_cast<float>(i) * (buttonWidth + buttonGap), actionPanel.y + 143.0f,
                         buttonWidth, 34.0f};
                     if (!HitboxClicked(button)) continue;
-                    engine.UseConsumable(state, i);
+                    const ConsumableDef* definition = i < state.player.consumables.size()
+                        ? GetConsumableDef(state.player.consumables[i]) : nullptr;
+                    const std::vector<EnemyInstance> before = combat.enemies;
+                    const int oldHp = state.player.hp;
+                    const int oldArmor = state.player.armor;
+                    const CombatActionResult result = engine.UseConsumable(state, i);
+                    if (result != CombatActionResult::Invalid) {
+                        if (definition != nullptr && definition->effect == ConsumableEffect::DamageAllEnemies) {
+                            Sound::play(SoundEvent::Explosion);
+                        } else if (definition != nullptr && definition->effect == ConsumableEffect::StunAllEnemies) {
+                            Sound::play(SoundEvent::Flashbang);
+                            triggerScreenShake(3.0f, 0.14f);
+                        } else {
+                            Sound::play(SoundEvent::CardPlay);
+                        }
+                        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+                        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+                    }
                     inputHandled = true;
                     break;
                 }
@@ -499,9 +643,11 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
         if (base == nullptr) continue;
         const CardDef card = GetEffectiveCardDef(*base, instance.upgraded);
         const bool playable = playerTurn && card.apCost <= combat.ap && card.ammoCost <= state.player.ammo;
-        const bool hovered = HitboxHovered(cardRects[i]) && HitboxContains(handArea, GetMousePosition());
+        const bool hovered = HitboxHovered(cardRects[i]) && HitboxContains(handArea, HitboxMousePosition());
+        const float animation = EaseOutCubic(std::clamp(GetFrameTime() * 10.0f, 0.0f, 1.0f));
+        cardLift_[i] = Lerp(cardLift_[i], hovered ? 10.0f : 0.0f, animation);
         Rectangle drawBounds = cardRects[i];
-        if (hovered) drawBounds.y -= 10.0f;
+        drawBounds.y -= cardLift_[i];
         DrawHandCard(drawBounds, card, combat.selectedHandIndex == static_cast<int>(i), playable);
     }
     EndScissorMode();
