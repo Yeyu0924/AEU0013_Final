@@ -13,7 +13,9 @@ namespace pz {
 enum class CombatActionResult {
     Invalid,     // rejected: wrong phase, bad index, not enough AP/ammo, or dead target
     CardPlayed,  // the card resolved successfully
-    QuickShot,   // the free basic shot resolved successfully
+    QuickShot,   // the basic shot resolved successfully
+    Reloaded,    // quick reload succeeded
+    ConsumableUsed, // a tactical consumable resolved successfully
     TurnEnded,   // enemy turn resolved; a new player turn started (or phase moved to Victory/Defeat)
     Victory,     // combat ended: every enemy is down
     Defeat       // combat ended: player HP reached 0
@@ -22,12 +24,12 @@ enum class CombatActionResult {
 // Deterministic turn-based combat resolver.
 //
 // Rules implemented here:
-// - AP (3 per turn) and ammo are spent by cards; quick shots cost 1 ammo and no AP.
+// - AP (3 per turn) and ammo are spent by cards; quick shots cost 1 AP and ammo.
 // - Card damage = base damage + weapon bonus damage (+ hot_load perk); each hit can crit
 //   (weapon crit chance + accessory crit bonus + deadeye/steady_hands perks, x1.5 damage).
 // - Armor absorbs damage unless the attack ignores armor; bleed damage always ignores armor.
 // - Enemy statuses: ArmorBreak (+35% damage taken), Bleed (damage over time),
-//   Suppressed (-30% damage dealt), Blinded (-25% attack damage, interrupts HeavyCharge).
+//   Suppressed (-30% outgoing damage), Blinded (skips the next intent and interrupts charges).
 // - Player statuses: Evade (negates one incoming attack per stack),
 //   Suppressed (-30% player damage dealt; applied by enemy Debuff intents).
 // - Statuses tick at the end of the round (after every enemy has acted).
@@ -47,9 +49,14 @@ public:
     CombatActionResult PlayCard(GameState& state, std::size_t handIndex,
                                std::size_t targetIndex, Rng& rng);
 
-    // Free basic attack on a living enemy: costs 1 ammo, deals 2 + weapon bonus damage,
-    // never crits and applies no statuses.
+    // Basic attack on a living enemy: costs 1 AP and ammo, and can crit.
     CombatActionResult QuickShot(GameState& state, std::size_t targetIndex, Rng& rng);
+
+    // Quick reload costs 1 AP and refills the current magazine.
+    CombatActionResult Reload(GameState& state);
+
+    // Uses and removes one tactical consumable from the player's inventory.
+    CombatActionResult UseConsumable(GameState& state, std::size_t inventoryIndex);
 
     // Discards the hand, resolves every living enemy intent, ticks statuses, then starts
     // the next player turn (AP refilled, fresh hand drawn).

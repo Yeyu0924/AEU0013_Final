@@ -1,6 +1,7 @@
 ﻿#include "ui/CombatView.hpp"
 
 #include "data/GameData.hpp"
+#include "engine/Sound.hpp"
 #include "ui/Renderer.hpp"
 
 #include <algorithm>
@@ -143,7 +144,7 @@ std::string IntentHint(const EnemyInstance& enemy) {
     return intent.label;
 }
 
-// Mirrors the engine's ammo capacity: base max ammo + accessory bonuses.
+// Mirrors the engine's capacity: weapon/perk max ammo plus accessory bonuses.
 int AmmoCapacity(const PlayerState& player) {
     int capacity = player.maxAmmo;
     for (const std::string& accessoryId : player.accessoryIds) {
@@ -151,7 +152,7 @@ int AmmoCapacity(const PlayerState& player) {
             capacity += accessory->ammoBonus;
         }
     }
-    return capacity;
+    return std::max(0, capacity);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,8 +177,11 @@ void DrawEnemySlot(Rectangle bounds, const EnemyInstance& enemy, bool hovered) {
     DrawLabel(FitText(enemy.name, 15.0f, bounds.width - 24.0f),
               {bounds.x + 12.0f, bounds.y + 10.0f}, 15.0f, Theme::Text);
 
+    const EnemyDef* definition = GetEnemyDef(enemy.defId);
+    const int maxArmor = definition != nullptr ? std::max(definition->startArmor, enemy.armor)
+                                                : std::max(0, enemy.armor);
     DrawHealthArmorBar({bounds.x + 12.0f, bounds.y + 36.0f, bounds.width - 24.0f, 18.0f},
-                       enemy.hp, enemy.maxHp, 0, 0);
+                       enemy.hp, enemy.maxHp, enemy.armor, maxArmor);
 
     std::string hpLine = u8"HP " + std::to_string(std::max(0, enemy.hp)) +
                          u8"/" + std::to_string(enemy.maxHp);
@@ -258,14 +262,23 @@ void DrawPlayerPanel(Rectangle bounds, const GameState& state) {
     }
 
     const WeaponDef* weapon = GetWeaponDef(player.weaponId);
-    DrawLabel(u8"彈藥 " + std::to_string(player.ammo) + u8"/" + std::to_string(AmmoCapacity(player)) +
+    const int ammoCapacity = std::max(0, AmmoCapacity(player));
+    DrawLabel(u8"彈藥 " + std::to_string(player.ammo) + u8"/" + std::to_string(ammoCapacity) +
                   (weapon != nullptr ? u8"   " + weapon->name : std::string()),
               {bounds.x + 14.0f, bounds.y + 114.0f}, 13.0f, Theme::MutedText);
+    const int visibleAmmo = std::min(ammoCapacity, 14);
+    for (int index = 0; index < visibleAmmo; ++index) {
+        const float centerX = bounds.x + 20.0f + static_cast<float>(index) * 22.0f;
+        const float centerY = bounds.y + 139.0f;
+        DrawCircleV({centerX, centerY}, 5.0f,
+                    index < player.ammo ? Theme::Cyan : Theme::PanelRaised);
+        DrawCircleLines(static_cast<int>(centerX), static_cast<int>(centerY), 5.0f, Theme::Border);
+    }
 
     const std::string statuses = StatusSummary(combat.playerStatuses);
     if (!statuses.empty()) {
         DrawLabel(FitText(u8"狀態 " + statuses, 13.0f, bounds.width - 28.0f),
-                  {bounds.x + 14.0f, bounds.y + 140.0f}, 13.0f, Theme::Amber);
+                  {bounds.x + 14.0f, bounds.y + 162.0f}, 13.0f, Theme::Amber);
     }
 }
 
@@ -283,6 +296,91 @@ void DrawBattleLog(Rectangle bounds, const CombatState& combat) {
     }
 }
 
+void DrawPileOverlay(int pileType, const CombatState& combat, bool& close) {
+    const Rectangle bounds{static_cast<float>(GetScreenWidth()) * 0.5f - 270.0f,
+                           static_cast<float>(GetScreenHeight()) * 0.5f - 205.0f,
+                           540.0f, 410.0f};
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(Theme::Background, 0.82f));
+    DrawPanel(bounds, true);
+    const std::vector<CardInstance>& cards = pileType == 1 ? combat.pile.drawPile
+                                                            : combat.pile.discardPile;
+    DrawLabel((pileType == 1 ? u8"抽牌堆" : u8"棄牌堆") +
+                  std::string(u8"（") + std::to_string(cards.size()) + u8" 張）",
+              {bounds.x + 24.0f, bounds.y + 20.0f}, 22.0f, Theme::Text);
+    const std::size_t visible = std::min<std::size_t>(cards.size(), 12U);
+    for (std::size_t index = 0; index < visible; ++index) {
+        const CardInstance& instance = cards[cards.size() - visible + index];
+        const CardDef* definition = GetCardDef(instance.cardId);
+        const std::string name = definition != nullptr ? definition->name : instance.cardId;
+        DrawLabel(FitText(name + (instance.upgraded ? " +" : ""), 16.0f, bounds.width - 52.0f),
+                  {bounds.x + 28.0f, bounds.y + 62.0f + static_cast<float>(index) * 23.0f},
+                  16.0f, Theme::MutedText);
+    }
+    if (cards.size() > visible) {
+        DrawLabel(u8"僅顯示最近 12 張。", {bounds.x + 28.0f, bounds.y + 348.0f},
+                  13.0f, Theme::MutedText);
+    }
+    close = DrawButton({bounds.x + bounds.width - 126.0f, bounds.y + bounds.height - 54.0f,
+                        98.0f, 36.0f}, u8"關閉") ||
+            IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+}
+
+void TriggerEnemyFeedback(const std::vector<EnemyInstance>& before,
+                          const std::vector<EnemyInstance>& after,
+                          const std::vector<Rectangle>& enemyRects,
+                          Vector2 muzzleStart) {
+    bool hit = false;
+    for (std::size_t index = 0; index < std::min(before.size(), after.size()); ++index) {
+        const int hpDamage = std::max(0, before[index].hp - after[index].hp);
+        const int armorDamage = std::max(0, before[index].armor - after[index].armor);
+        if (hpDamage == 0 && armorDamage == 0) continue;
+        hit = true;
+        const Rectangle bounds = index < enemyRects.size() ? enemyRects[index]
+            : Rectangle{muzzleStart.x - 12.0f, muzzleStart.y - 12.0f, 24.0f, 24.0f};
+        triggerHitFlash(bounds);
+        if (hpDamage > 0) {
+            addFloatingText(std::to_string(hpDamage),
+                {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f}, FloatingTextType::Damage);
+        } else {
+            addFloatingText(u8"格擋", {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f},
+                            FloatingTextType::Block);
+        }
+        triggerMuzzleFlash(muzzleStart,
+            {bounds.x + bounds.width * 0.5f, bounds.y + bounds.height * 0.5f});
+    }
+    if (hit) triggerScreenShake(5.0f, 0.16f);
+}
+
+bool HasNewCritical(const std::vector<std::string>& before,
+                    const std::vector<std::string>& after) {
+    const auto countCriticals = [](const std::vector<std::string>& log) {
+        return std::count_if(log.begin(), log.end(), [](const std::string& line) {
+            return line.find(u8"暴擊") != std::string::npos;
+        });
+    };
+    return countCriticals(after) > countCriticals(before);
+}
+
+void TriggerPlayerFeedback(int oldHp, int oldArmor, const PlayerState& player,
+                           Rectangle playerPanel) {
+    const int hpDamage = std::max(0, oldHp - player.hp);
+    const int armorDamage = std::max(0, oldArmor - player.armor);
+    if (armorDamage > 0) {
+        Sound::play(SoundEvent::ArmorHit);
+        triggerHitFlash(playerPanel);
+        addFloatingText(u8"護甲 -" + std::to_string(armorDamage),
+                        {playerPanel.x + playerPanel.width * 0.5f, playerPanel.y + 44.0f},
+                        FloatingTextType::Block);
+    }
+    if (hpDamage > 0) {
+        triggerHitFlash(playerPanel);
+        addFloatingText(u8"-" + std::to_string(hpDamage),
+                        {playerPanel.x + playerPanel.width * 0.5f, playerPanel.y + 44.0f},
+                        FloatingTextType::Damage);
+    }
+    if (hpDamage > 0 || armorDamage > 0) triggerScreenShake(7.0f, 0.2f);
+}
+
 } // namespace
 
 CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& rng) {
@@ -290,132 +388,310 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     const float screenWidth = static_cast<float>(GetScreenWidth());
     const float margin = 24.0f;
     const float gap = 14.0f;
-
-    // Layout: enemy row on top, player panel + battle log in the middle,
-    // hand and action panel at the bottom (below the 84px HUD).
-    const Rectangle enemyRow{margin, 96.0f, screenWidth - margin * 2.0f, 204.0f};
-    const Rectangle playerPanel{margin, 312.0f, 372.0f, 188.0f};
-    const Rectangle logPanel{playerPanel.x + playerPanel.width + gap, 312.0f,
-                             screenWidth - margin * 2.0f - playerPanel.width - gap, 188.0f};
-    const Rectangle actionPanel{screenWidth - margin - 198.0f, 512.0f, 198.0f, 184.0f};
-    const Rectangle handArea{margin, 512.0f,
-                             actionPanel.x - gap - margin, 184.0f};
+    const Rectangle toolbar{margin, 92.0f, screenWidth - margin * 2.0f, 30.0f};
+    const Rectangle enemyRow{margin, 132.0f, screenWidth - margin * 2.0f, 164.0f};
+    const Rectangle playerPanel{margin, 306.0f, 372.0f, 190.0f};
+    const Rectangle logPanel{playerPanel.x + playerPanel.width + gap, 306.0f,
+                             screenWidth - margin * 2.0f - playerPanel.width - gap, 190.0f};
+    const Rectangle actionPanel{screenWidth - margin - 284.0f, 506.0f, 284.0f, 190.0f};
+    const Rectangle handArea{margin, 506.0f, actionPanel.x - gap - margin, 190.0f};
 
     const std::size_t enemyCount = combat.enemies.size();
     const std::size_t handSize = combat.pile.hand.size();
-    const bool playerTurn =
-        combat.phase == CombatPhase::PlayerTurn && !CombatEngine::IsOver(combat);
+    const bool playerTurn = combat.phase == CombatPhase::PlayerTurn &&
+                            !CombatEngine::IsOver(combat) && viewedPile_ == 0;
+    if (combat.selectedHandIndex >= static_cast<int>(handSize)) combat.selectedHandIndex = -1;
 
-    // Enemy slots: fixed width, centered as a group (engine caps enemies at 4).
     std::vector<Rectangle> enemyRects;
     enemyRects.reserve(enemyCount);
     if (enemyCount > 0) {
-        const float slotWidth = 297.0f;
-        const float totalWidth =
-            enemyCount * slotWidth + static_cast<float>(enemyCount - 1) * gap;
+        const float slotWidth = std::min(297.0f,
+            (enemyRow.width - gap * static_cast<float>(enemyCount - 1U)) /
+                static_cast<float>(enemyCount));
+        const float totalWidth = enemyCount * slotWidth + (enemyCount - 1U) * gap;
         const float startX = (screenWidth - totalWidth) * 0.5f;
         for (std::size_t i = 0; i < enemyCount; ++i) {
-            enemyRects.push_back({startX + i * (slotWidth + gap), enemyRow.y, slotWidth,
-                                  enemyRow.height});
+            enemyRects.push_back({startX + static_cast<float>(i) * (slotWidth + gap),
+                                  enemyRow.y, slotWidth, enemyRow.height});
         }
     }
 
-    // Hand cards: shrink to fit, centered.
     std::vector<Rectangle> cardRects;
     cardRects.reserve(handSize);
+    float cardWidth = 0.0f;
+    float cardGap = 0.0f;
+    float contentWidth = 0.0f;
     if (handSize > 0) {
-        float cardWidth = std::min(196.0f,
-                                   (handArea.width - 12.0f * (handSize - 1)) /
-                                       static_cast<float>(handSize));
-        cardWidth = std::max(80.0f, cardWidth);
-        const float totalWidth =
-            handSize * cardWidth + static_cast<float>(handSize - 1) * 12.0f;
-        const float startX = handArea.x + (handArea.width - totalWidth) * 0.5f;
-        for (std::size_t i = 0; i < handSize; ++i) {
-            cardRects.push_back({startX + i * (cardWidth + 12.0f), handArea.y + 12.0f,
-                                 cardWidth, 160.0f});
-        }
+        cardGap = handSize > 1U ? std::min(12.0f,
+            std::max(0.0f, (handArea.width - static_cast<float>(handSize) * 64.0f) /
+                               static_cast<float>(handSize - 1U))) : 0.0f;
+        cardWidth = std::max(64.0f, std::min(196.0f,
+            (handArea.width - cardGap * static_cast<float>(handSize - 1U)) /
+                static_cast<float>(handSize)));
+        contentWidth = static_cast<float>(handSize) * cardWidth +
+                       static_cast<float>(handSize - 1U) * cardGap;
+    }
+    const float maxHandScroll = std::max(0.0f, contentWidth - handArea.width);
+    cardLift_.resize(handSize, 0.0f);
+    if (HitboxHovered(handArea)) handScrollOffset_ -= GetMouseWheelMove() * 64.0f;
+    handScrollOffset_ = std::clamp(handScrollOffset_, 0.0f, maxHandScroll);
+    for (std::size_t i = 0; i < handSize; ++i) {
+        const float x = handArea.x + static_cast<float>(i) * (cardWidth + cardGap) - handScrollOffset_;
+        cardRects.push_back({x, handArea.y + 18.0f, cardWidth, 160.0f});
     }
 
-    // Selected card definition (for the confirm button).
     CardDef selectedCardDef{};
     const CardDef* selectedCard = nullptr;
-    if (combat.selectedHandIndex >= 0 &&
-        combat.selectedHandIndex < static_cast<int>(handSize)) {
-        const CardInstance& instance =
-            combat.pile.hand[static_cast<std::size_t>(combat.selectedHandIndex)];
+    if (combat.selectedHandIndex >= 0 && combat.selectedHandIndex < static_cast<int>(handSize)) {
+        const CardInstance& instance = combat.pile.hand[static_cast<std::size_t>(combat.selectedHandIndex)];
         if (const CardDef* base = GetCardDef(instance.cardId)) {
             selectedCardDef = GetEffectiveCardDef(*base, instance.upgraded);
             selectedCard = &selectedCardDef;
         }
     }
-    const bool needsConfirm =
-        playerTurn && selectedCard != nullptr && selectedCard->target != TargetType::SingleEnemy;
-    const Rectangle confirmButton{actionPanel.x + 14.0f, actionPanel.y + 108.0f,
-                                  actionPanel.width - 28.0f, 34.0f};
-    const Rectangle endTurnButton{actionPanel.x + 14.0f, actionPanel.y + 62.0f,
-                                  actionPanel.width - 28.0f, 38.0f};
+    const bool needsConfirm = playerTurn && selectedCard != nullptr &&
+                              selectedCard->target != TargetType::SingleEnemy;
+    const Rectangle endTurnButton{actionPanel.x + 14.0f, actionPanel.y + 58.0f, 122.0f, 34.0f};
+    const Rectangle reloadButton{actionPanel.x + 148.0f, actionPanel.y + 58.0f, 122.0f, 34.0f};
+    const Rectangle confirmButton{actionPanel.x + 14.0f, actionPanel.y + 99.0f,
+                                  actionPanel.width - 28.0f, 30.0f};
+    const Rectangle drawPileButton{toolbar.x + toolbar.width - 236.0f, toolbar.y + 2.0f,
+                                   108.0f, 26.0f};
+    const Rectangle discardPileButton{toolbar.x + toolbar.width - 118.0f, toolbar.y + 2.0f,
+                                      108.0f, 26.0f};
 
-    // --- Input (player turn only) ---
-    if (playerTurn) {
-        for (std::size_t i = 0; i < handSize; ++i) {
-            if (HitboxClicked(cardRects[i])) engine.SelectCard(state, i);
-        }
-        for (std::size_t i = 0; i < enemyCount; ++i) {
-            if (!HitboxClicked(enemyRects[i])) continue;
-            if (combat.selectedHandIndex >= 0) {
-                engine.PlayCard(state, static_cast<std::size_t>(combat.selectedHandIndex), i,
-                                rng);
-            } else {
-                engine.QuickShot(state, i, rng);
+    const Vector2 muzzleStart{playerPanel.x + playerPanel.width * 0.5f,
+                              playerPanel.y + playerPanel.height * 0.5f};
+
+    const auto playCardWithFeedback = [&](std::size_t handIndex, std::size_t targetIndex) {
+        if (handIndex >= combat.pile.hand.size()) return;
+        const CardInstance instance = combat.pile.hand[handIndex];
+        const CardDef* definition = GetCardDef(instance.cardId);
+        const CardDef card = definition != nullptr
+            ? GetEffectiveCardDef(*definition, instance.upgraded) : CardDef{};
+        const std::vector<EnemyInstance> before = combat.enemies;
+        const std::vector<std::string> oldLog = combat.battleLog;
+        const int oldHp = state.player.hp;
+        const int oldArmor = state.player.armor;
+        const bool canDraw = !combat.pile.drawPile.empty() || !combat.pile.discardPile.empty();
+        const CombatActionResult result = engine.PlayCard(state, handIndex, targetIndex, rng);
+        if (result == CombatActionResult::Invalid) return;
+
+        Sound::play(SoundEvent::CardPlay);
+        if (definition != nullptr && card.damage > 0 && card.ammoCost > 0) {
+            if (const WeaponDef* weapon = GetWeaponDef(state.player.weaponId)) {
+                Sound::play(weapon->shotSound);
             }
         }
-        if (HitboxClicked(endTurnButton)) engine.EndTurn(state, rng);
-        if (needsConfirm && HitboxClicked(confirmButton)) {
-            // Self/AllEnemies cards ignore the target index.
-            engine.PlayCard(state, static_cast<std::size_t>(combat.selectedHandIndex), 0, rng);
+        if (instance.cardId == "frag_grenade" || instance.cardId == "breaching_charge") {
+            Sound::play(SoundEvent::Explosion);
+        } else if (instance.cardId == "flashbang") {
+            Sound::play(SoundEvent::Flashbang);
+        }
+        if (card.drawCards > 0 && canDraw) Sound::play(SoundEvent::CardDraw);
+        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+        if (HasNewCritical(oldLog, combat.battleLog) && !enemyRects.empty()) {
+            const std::size_t index = std::min(targetIndex, enemyRects.size() - 1U);
+            addFloatingText(u8"暴擊！", {enemyRects[index].x + enemyRects[index].width * 0.5f,
+                enemyRects[index].y + 36.0f}, FloatingTextType::Critical);
+        }
+    };
+
+    const auto quickShotWithFeedback = [&](std::size_t targetIndex) {
+        const std::vector<EnemyInstance> before = combat.enemies;
+        const std::vector<std::string> oldLog = combat.battleLog;
+        const int oldHp = state.player.hp;
+        const int oldArmor = state.player.armor;
+        const CombatActionResult result = engine.QuickShot(state, targetIndex, rng);
+        if (result == CombatActionResult::Invalid) return;
+        if (const WeaponDef* weapon = GetWeaponDef(state.player.weaponId)) {
+            Sound::play(weapon->shotSound);
+        }
+        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+        if (targetIndex < enemyRects.size() && HasNewCritical(oldLog, combat.battleLog)) {
+            const Rectangle& bounds = enemyRects[targetIndex];
+            addFloatingText(u8"暴擊！", {bounds.x + bounds.width * 0.5f, bounds.y + 36.0f},
+                            FloatingTextType::Critical);
+        }
+    };
+
+    bool inputHandled = false;
+    if (viewedPile_ != 0) {
+        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) viewedPile_ = 0;
+    } else {
+        if (HitboxClicked(drawPileButton)) {
+            viewedPile_ = 1;
+            inputHandled = true;
+        } else if (HitboxClicked(discardPileButton)) {
+            viewedPile_ = 2;
+            inputHandled = true;
+        }
+        if (playerTurn) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+                combat.selectedHandIndex = -1;
+                inputHandled = true;
+            }
+            if (!inputHandled && HitboxContains(handArea, HitboxMousePosition())) {
+                for (std::size_t i = 0; i < handSize; ++i) {
+                    if (HitboxClicked(cardRects[i])) {
+                        if (engine.SelectCard(state, i)) Sound::play(SoundEvent::UiClick);
+                        inputHandled = true;
+                        break;
+                    }
+                }
+            }
+            if (!inputHandled) {
+                for (std::size_t i = 0; i < enemyCount; ++i) {
+                    if (!HitboxClicked(enemyRects[i])) continue;
+                    if (combat.selectedHandIndex >= 0) {
+                        playCardWithFeedback(static_cast<std::size_t>(combat.selectedHandIndex), i);
+                    } else {
+                        quickShotWithFeedback(i);
+                    }
+                    inputHandled = true;
+                    break;
+                }
+            }
+            if (!inputHandled && HitboxClicked(endTurnButton)) {
+                const std::vector<EnemyInstance> before = combat.enemies;
+                const int oldHp = state.player.hp;
+                const int oldArmor = state.player.armor;
+                const CombatActionResult result = engine.EndTurn(state, rng);
+                if (result != CombatActionResult::Invalid) {
+                    if (result == CombatActionResult::TurnEnded) Sound::play(SoundEvent::CardDraw);
+                    TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+                    TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+                }
+                inputHandled = true;
+            }
+            if (!inputHandled && HitboxClicked(reloadButton)) {
+                if (engine.Reload(state) == CombatActionResult::Reloaded) {
+                    Sound::play(SoundEvent::Reload);
+                    addFloatingText(u8"換彈完成", {playerPanel.x + playerPanel.width * 0.5f,
+                        playerPanel.y + 44.0f}, FloatingTextType::Block);
+                }
+                inputHandled = true;
+            }
+            if (!inputHandled && needsConfirm && HitboxClicked(confirmButton)) {
+                playCardWithFeedback(static_cast<std::size_t>(combat.selectedHandIndex), 0);
+                inputHandled = true;
+            }
+            if (!inputHandled) {
+                const std::size_t consumableCount = std::min<std::size_t>(state.player.consumables.size(), 3U);
+                const float buttonGap = 4.0f;
+                const float buttonWidth = (actionPanel.width - 28.0f -
+                    buttonGap * static_cast<float>(consumableCount > 0U ? consumableCount - 1U : 0U)) /
+                    static_cast<float>(std::max<std::size_t>(1U, consumableCount));
+                for (std::size_t i = 0; i < consumableCount; ++i) {
+                    const Rectangle button{actionPanel.x + 14.0f +
+                        static_cast<float>(i) * (buttonWidth + buttonGap), actionPanel.y + 143.0f,
+                        buttonWidth, 34.0f};
+                    if (!HitboxClicked(button)) continue;
+                    const ConsumableDef* definition = i < state.player.consumables.size()
+                        ? GetConsumableDef(state.player.consumables[i]) : nullptr;
+                    const std::vector<EnemyInstance> before = combat.enemies;
+                    const int oldHp = state.player.hp;
+                    const int oldArmor = state.player.armor;
+                    const CombatActionResult result = engine.UseConsumable(state, i);
+                    if (result != CombatActionResult::Invalid) {
+                        if (definition != nullptr && definition->effect == ConsumableEffect::DamageAllEnemies) {
+                            Sound::play(SoundEvent::Explosion);
+                        } else if (definition != nullptr && definition->effect == ConsumableEffect::StunAllEnemies) {
+                            Sound::play(SoundEvent::Flashbang);
+                            triggerScreenShake(3.0f, 0.14f);
+                        } else {
+                            Sound::play(SoundEvent::CardPlay);
+                        }
+                        TriggerEnemyFeedback(before, combat.enemies, enemyRects, muzzleStart);
+                        TriggerPlayerFeedback(oldHp, oldArmor, state.player, playerPanel);
+                    }
+                    inputHandled = true;
+                    break;
+                }
+            }
+            if (!inputHandled && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+                combat.selectedHandIndex >= 0) {
+                combat.selectedHandIndex = -1;
+            }
         }
     }
 
-    // --- Draw ---
+    DrawPanel(toolbar);
+    DrawLabel(u8"AP", {toolbar.x + 12.0f, toolbar.y + 6.0f}, 14.0f, Theme::Amber);
+    for (int i = 0; i < combat.maxAp; ++i) {
+        const float centerX = toolbar.x + 54.0f + static_cast<float>(i) * 22.0f;
+        const float centerY = toolbar.y + 15.0f;
+        DrawCircleV({centerX, centerY}, 6.0f, i < combat.ap ? Theme::Amber : Theme::PanelRaised);
+        DrawCircleLines(static_cast<int>(centerX), static_cast<int>(centerY), 6.0f, Theme::Border);
+    }
+    DrawButton(drawPileButton, TextFormat("抽牌堆 %d", static_cast<int>(combat.pile.drawPile.size())));
+    DrawButton(discardPileButton, TextFormat("棄牌堆 %d", static_cast<int>(combat.pile.discardPile.size())));
+
     for (std::size_t i = 0; i < enemyCount; ++i) {
         DrawEnemySlot(enemyRects[i], combat.enemies[i], HitboxHovered(enemyRects[i]));
     }
-
     DrawPlayerPanel(playerPanel, state);
     DrawBattleLog(logPanel, combat);
 
+    BeginScissorMode(static_cast<int>(handArea.x), static_cast<int>(handArea.y),
+                     static_cast<int>(handArea.width), static_cast<int>(handArea.height));
     for (std::size_t i = 0; i < handSize; ++i) {
         const CardInstance& instance = combat.pile.hand[i];
         const CardDef* base = GetCardDef(instance.cardId);
         if (base == nullptr) continue;
         const CardDef card = GetEffectiveCardDef(*base, instance.upgraded);
-        const bool playable = playerTurn && card.apCost <= combat.ap &&
-                              card.ammoCost <= state.player.ammo;
-        DrawHandCard(cardRects[i], card, combat.selectedHandIndex == static_cast<int>(i),
-                     playable);
+        const bool playable = playerTurn && card.apCost <= combat.ap && card.ammoCost <= state.player.ammo;
+        const bool hovered = HitboxHovered(cardRects[i]) && HitboxContains(handArea, HitboxMousePosition());
+        const float animation = EaseOutCubic(std::clamp(GetFrameTime() * 10.0f, 0.0f, 1.0f));
+        cardLift_[i] = Lerp(cardLift_[i], hovered ? 10.0f : 0.0f, animation);
+        Rectangle drawBounds = cardRects[i];
+        drawBounds.y -= cardLift_[i];
+        DrawHandCard(drawBounds, card, combat.selectedHandIndex == static_cast<int>(i), playable);
     }
+    EndScissorMode();
     if (handSize == 0) {
         DrawLabel(u8"手牌已空——結束回合以抽取新卡。",
-                  {handArea.x + 24.0f, handArea.y + handArea.height * 0.5f - 9.0f}, 15.0f,
-                  Theme::MutedText);
+                  {handArea.x + 24.0f, handArea.y + handArea.height * 0.5f - 9.0f},
+                  15.0f, Theme::MutedText);
     }
 
-    // Action panel.
     DrawPanel(actionPanel);
-    DrawLabel(u8"回合 " + std::to_string(combat.turnNumber),
-              {actionPanel.x + 14.0f, actionPanel.y + 12.0f}, 15.0f, Theme::Text);
-    DrawLabel(u8"敵方 " + std::to_string(CombatEngine::LivingEnemyCount(combat)) +
-                  u8" 存活",
-              {actionPanel.x + 14.0f, actionPanel.y + 36.0f}, 13.0f, Theme::MutedText);
+    DrawLabel(u8"回合 " + std::to_string(combat.turnNumber) + u8"  |  敵方 " +
+                  std::to_string(CombatEngine::LivingEnemyCount(combat)),
+              {actionPanel.x + 14.0f, actionPanel.y + 12.0f}, 14.0f, Theme::Text);
     DrawButton(endTurnButton, u8"結束回合", playerTurn);
-    if (needsConfirm) DrawButton(confirmButton, u8"打出卡牌", true);
+    const int ammoCapacity = std::max(0, AmmoCapacity(state.player));
+    DrawButton(reloadButton, u8"快速換彈 1 AP",
+               playerTurn && combat.ap > 0 && state.player.ammo < ammoCapacity);
+    if (needsConfirm) DrawButton(confirmButton, u8"打出已選卡牌", true);
 
-    DrawLabel(u8"抽牌 " + std::to_string(combat.pile.drawPile.size()) +
-                  u8"  棄牌 " + std::to_string(combat.pile.discardPile.size()) +
-                  u8"  消耗 " + std::to_string(combat.pile.exhaustPile.size()),
-              {actionPanel.x + 14.0f, actionPanel.y + 152.0f}, 12.0f, Theme::MutedText);
+    const std::size_t consumableCount = std::min<std::size_t>(state.player.consumables.size(), 3U);
+    const float buttonGap = 4.0f;
+    const float buttonWidth = (actionPanel.width - 28.0f -
+        buttonGap * static_cast<float>(consumableCount > 0U ? consumableCount - 1U : 0U)) /
+        static_cast<float>(std::max<std::size_t>(1U, consumableCount));
+    for (std::size_t i = 0; i < consumableCount; ++i) {
+        const Rectangle button{actionPanel.x + 14.0f + static_cast<float>(i) *
+            (buttonWidth + buttonGap), actionPanel.y + 143.0f, buttonWidth, 34.0f};
+        const ConsumableDef* definition = GetConsumableDef(state.player.consumables[i]);
+        const char* label = definition == nullptr ? "??" :
+            (definition->effect == ConsumableEffect::Heal ? u8"醫療" :
+             definition->effect == ConsumableEffect::RestoreArmor ? u8"插板" :
+             definition->effect == ConsumableEffect::DamageAllEnemies ? u8"手榴彈" : u8"閃光");
+        DrawButton(button, label, playerTurn && definition != nullptr);
+    }
+    if (consumableCount == 0U) {
+        DrawLabel(u8"尚無戰術消耗品", {actionPanel.x + 14.0f, actionPanel.y + 151.0f},
+                  13.0f, Theme::MutedText);
+    }
 
+    if (viewedPile_ != 0) {
+        bool close = false;
+        DrawPileOverlay(viewedPile_, combat, close);
+        if (close) viewedPile_ = 0;
+    }
     if (CombatEngine::IsOver(combat)) {
         return combat.phase == CombatPhase::Victory ? CombatViewResult::Victory
                                                     : CombatViewResult::Defeat;

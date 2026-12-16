@@ -119,8 +119,9 @@ int DealDamageToEnemy(EnemyInstance& enemy, int damage, bool ignoreArmor) {
         enemy.armor -= absorbed;
         damage -= absorbed;
     }
-    enemy.hp -= damage;
-    return std::max(0, damage);
+    const int dealt = std::max(0, damage);
+    enemy.hp = std::max(0, enemy.hp - dealt);
+    return dealt;
 }
 
 // Returns the damage actually dealt to player HP. Evade stacks negate a whole attack.
@@ -315,10 +316,13 @@ CombatActionResult CombatEngine::PlayCard(GameState& state, std::size_t handInde
 }
 
 CombatActionResult CombatEngine::QuickShot(GameState& state, std::size_t targetIndex, Rng& rng) {
-    (void)rng;
     CombatState& combat = state.combat;
     if (combat.phase != CombatPhase::PlayerTurn) return CombatActionResult::Invalid;
     if (targetIndex >= combat.enemies.size() || !IsAlive(combat.enemies[targetIndex])) {
+        return CombatActionResult::Invalid;
+    }
+    if (combat.ap < 1) {
+        AddLog(combat, u8"AP 不足，無法快速射擊。");
         return CombatActionResult::Invalid;
     }
     if (state.player.ammo <= 0) {
@@ -326,10 +330,20 @@ CombatActionResult CombatEngine::QuickShot(GameState& state, std::size_t targetI
         return CombatActionResult::Invalid;
     }
 
-    state.player.ammo -= 1;
+    --combat.ap;
+    --state.player.ammo;
     EnemyInstance& enemy = combat.enemies[targetIndex];
-    const int damage = 2 + WeaponBonusDamage(state.player);
+    int damage = 2 + WeaponBonusDamage(state.player);
+    if (HasStatus(combat.playerStatuses, StatusType::Suppressed)) {
+        damage = static_cast<int>(std::floor(damage * 0.7f));
+    }
+    if (HasStatus(enemy.statuses, StatusType::ArmorBreak)) {
+        damage = static_cast<int>(std::floor(damage * 1.35f));
+    }
+    const bool crit = rng.Chance(CritChanceFor(state.player));
+    if (crit) damage = static_cast<int>(std::floor(damage * 1.5f));
     const int dealt = DealDamageToEnemy(enemy, damage, false);
+    if (crit) AddLog(combat, u8"快速射擊暴擊！");
     AddLog(combat, u8"快速射擊對 " + enemy.name + u8" 造成 " + std::to_string(dealt) + u8" 點傷害。");
     if (enemy.hp <= 0) AddLog(combat, enemy.name + u8" 被擊斃。");
 
@@ -339,6 +353,74 @@ CombatActionResult CombatEngine::QuickShot(GameState& state, std::size_t targetI
         return CombatActionResult::Victory;
     }
     return CombatActionResult::QuickShot;
+}
+
+CombatActionResult CombatEngine::Reload(GameState& state) {
+    CombatState& combat = state.combat;
+    if (combat.phase != CombatPhase::PlayerTurn) return CombatActionResult::Invalid;
+    if (combat.ap < 1) {
+        AddLog(combat, u8"AP 不足，無法快速換彈。");
+        return CombatActionResult::Invalid;
+    }
+    const int capacity = AmmoCapacity(state.player);
+    if (state.player.ammo >= capacity) {
+        AddLog(combat, u8"彈匣已滿，無需換彈。");
+        return CombatActionResult::Invalid;
+    }
+    --combat.ap;
+    state.player.ammo = capacity;
+    AddLog(combat, u8"快速換彈完成，彈匣已填滿。");
+    return CombatActionResult::Reloaded;
+}
+
+CombatActionResult CombatEngine::UseConsumable(GameState& state, std::size_t inventoryIndex) {
+    CombatState& combat = state.combat;
+    if (combat.phase != CombatPhase::PlayerTurn || inventoryIndex >= state.player.consumables.size()) {
+        return CombatActionResult::Invalid;
+    }
+    const ConsumableDef* definition = GetConsumableDef(state.player.consumables[inventoryIndex]);
+    if (definition == nullptr) {
+        AddLog(combat, u8"無法使用未知的戰術消耗品。");
+        return CombatActionResult::Invalid;
+    }
+
+    switch (definition->effect) {
+        case ConsumableEffect::Heal:
+            state.player.hp = static_cast<int>(std::min<long long>(state.player.maxHp,
+                static_cast<long long>(state.player.hp) + std::max(0, definition->magnitude)));
+            break;
+        case ConsumableEffect::RestoreArmor:
+            state.player.armor = static_cast<int>(std::min<long long>(state.player.maxArmor,
+                static_cast<long long>(state.player.armor) + std::max(0, definition->magnitude)));
+            break;
+        case ConsumableEffect::DamageAllEnemies:
+            for (EnemyInstance& enemy : combat.enemies) {
+                if (!IsAlive(enemy)) continue;
+                const int dealt = DealDamageToEnemy(enemy, std::max(0, definition->magnitude), false);
+                AddLog(combat, definition->name + u8"對 " + enemy.name + u8" 造成 " +
+                    std::to_string(dealt) + u8" 點傷害。");
+                if (!IsAlive(enemy)) AddLog(combat, enemy.name + u8" 被擊斃。");
+            }
+            break;
+        case ConsumableEffect::StunAllEnemies:
+            for (EnemyInstance& enemy : combat.enemies) {
+                if (!IsAlive(enemy)) continue;
+                AddStatus(enemy.statuses, StatusType::Blinded, 1, 1);
+                enemy.isCharging = false;
+            }
+            break;
+    }
+
+    const std::string name = definition->name;
+    state.player.consumables.erase(state.player.consumables.begin() +
+                                   static_cast<std::ptrdiff_t>(inventoryIndex));
+    AddLog(combat, u8"使用戰術消耗品「" + name + u8"」。");
+    if (LivingEnemyCount(combat) == 0) {
+        combat.phase = CombatPhase::Victory;
+        AddLog(combat, u8"戰鬥勝利！");
+        return CombatActionResult::Victory;
+    }
+    return CombatActionResult::ConsumableUsed;
 }
 
 CombatActionResult CombatEngine::EndTurn(GameState& state, Rng& rng) {
@@ -353,24 +435,23 @@ CombatActionResult CombatEngine::EndTurn(GameState& state, Rng& rng) {
     ++state.stats.turnsTaken;
 
     // Resolve each enemy's current intent (summons act starting next round).
+    combat.enemies.reserve(kMaxEnemies);
     const std::size_t actingCount = combat.enemies.size();
     for (std::size_t index = 0; index < actingCount; ++index) {
         EnemyInstance& enemy = combat.enemies[index];
         if (!IsAlive(enemy)) continue;
         const EnemyIntent& intent = enemy.currentIntent;
 
-        if (enemy.isCharging) {
-            if (HasStatus(enemy.statuses, StatusType::Blinded)) {
-                AddLog(combat, enemy.name + u8" 的蓄力被致盲打斷！");
-                enemy.isCharging = false;
-                AdvancePattern(enemy);
-            } else {
-                const int damage = ReduceIncomingDamage(enemy.statuses, intent.value);
-                const int dealt = DealDamageToPlayer(state, damage);
-                AddLog(combat, enemy.name + u8" 放出蓄力攻擊，對你造成 " + std::to_string(dealt) + u8" 點傷害。");
-                enemy.isCharging = false;
-                AdvancePattern(enemy);
-            }
+        if (HasStatus(enemy.statuses, StatusType::Blinded)) {
+            AddLog(combat, enemy.name + u8" 遭致盲，跳過本回合行動。");
+            enemy.isCharging = false;
+            AdvancePattern(enemy);
+        } else if (enemy.isCharging) {
+            const int damage = ReduceIncomingDamage(enemy.statuses, intent.value);
+            const int dealt = DealDamageToPlayer(state, damage);
+            AddLog(combat, enemy.name + u8" 放出蓄力攻擊，對你造成 " + std::to_string(dealt) + u8" 點傷害。");
+            enemy.isCharging = false;
+            AdvancePattern(enemy);
         } else {
             switch (intent.type) {
                 case IntentType::Attack: {
