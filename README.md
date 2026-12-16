@@ -79,3 +79,6 @@ F2 作弊不會立即寫入存檔；Boss 測試戰結束可恢復進入前的進
 - Phase 4：`test/f1-f2-devtools`、`fix/balance-and-polish`。
 
 功能分支以 `dev` 為基準，完成後整合回 `dev`；經展示與回歸確認後再由 `dev` 發佈到 `main`。
+<video controls width="640" preload="metadata">
+  <source src="./demo.mp4" type="video/mp4">
+</video>
