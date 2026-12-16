@@ -14,6 +14,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pz {
@@ -83,6 +84,12 @@ void TestDataAndDeck() {
             "card upgrade should succeed once only");
     Require(GetEffectiveCardDef(*rifle, upgraded.upgraded).damage == rifle->damage + 3,
             "upgraded card values were not applied");
+    for (const char* selfCardId : {"field_brace", "tactical_cover", "barricade",
+                                   "shield_wall", "field_medic", "last_stand"}) {
+        const CardDef* selfCard = GetCardDef(selfCardId);
+        Require(selfCard != nullptr && selfCard->target == TargetType::Self,
+                std::string("self-use card must not require an enemy target: ") + selfCardId);
+    }
 
     std::vector<CardInstance> first = CreateStarterDeck(ClassId::Assault);
     std::vector<CardInstance> second = first;
@@ -105,6 +112,25 @@ void TestDataAndDeck() {
             "card did not move to exhaust pile");
     Require(MoveCardToDiscard(pile, 0U) && pile.discardPile.size() == 1U,
             "card did not move to discard pile");
+
+    DeckPile empty;
+    Require(DrawCards(empty, 5U, drawRng) == 0U && empty.hand.empty(),
+            "drawing from a fully empty deck must terminate without creating cards");
+    Require(!MoveCard(empty, CardZone::Draw, 0U, CardZone::Hand),
+            "moving from an empty pile must fail safely");
+
+    DeckPile cycling;
+    Rng cycleRng("draw-reshuffle-cycle");
+    const std::vector<CardInstance> starter = CreateStarterDeck(ClassId::Recon);
+    InitializeDeck(cycling, starter, cycleRng);
+    for (int round = 0; round < 6; ++round) {
+        Require(DrawCards(cycling, 5U, cycleRng) == 5U,
+                "draw/discard cycle failed to reshuffle the discard pile");
+        while (!cycling.hand.empty()) MoveCardToDiscard(cycling, 0U);
+        const std::size_t total = cycling.drawPile.size() + cycling.hand.size() +
+            cycling.discardPile.size() + cycling.exhaustPile.size();
+        Require(total == starter.size(), "cards were lost during repeated reshuffle cycles");
+    }
 }
 
 void TestDagMap() {
@@ -146,6 +172,7 @@ void TestStorage() {
     source.player.masterDeck.push_back({42U, "rifle_burst", true});
     source.stats.kills = 9;
     source.stats.nodesCleared = 2;
+    source.stats.pendingEliteDrawBonus = 1;
 
     StorageResult result = SaveGame(source, savePath);
     Require(result.success, "save failed: " + result.message);
@@ -157,8 +184,25 @@ void TestStorage() {
     Require(restored.map.currentNodeId == source.map.currentNodeId &&
             restored.player.callsign == source.player.callsign && restored.player.hp == source.player.hp &&
             restored.player.money == source.player.money && restored.player.masterDeck.size() == 1 &&
-            restored.player.masterDeck[0].uid == 42U && restored.stats.kills == 9,
+            restored.player.masterDeck[0].uid == 42U && restored.stats.kills == 9 &&
+            restored.stats.pendingEliteDrawBonus == 1,
             "save/load did not preserve run progress");
+
+    const auto bossNode = std::find_if(source.map.nodes.begin(), source.map.nodes.end(),
+        [](const MapNode& node) { return node.type == NodeType::Boss; });
+    Require(bossNode != source.map.nodes.end(), "storage test map is missing its boss");
+    source.map.currentNodeId = bossNode->id;
+    MapNode* completedBoss = FindMapNode(source.map, bossNode->id);
+    completedBoss->visited = true;
+    completedBoss->cleared = true;
+    result = SaveGame(source, savePath);
+    Require(result.success, "boss-completion save failed: " + result.message);
+    GameState resumedBoss;
+    result = LoadGame(resumedBoss, savePath);
+    const MapNode* restoredBoss = FindMapNode(resumedBoss.map, resumedBoss.map.currentNodeId);
+    Require(result.success && restoredBoss != nullptr && restoredBoss->type == NodeType::Boss &&
+            restoredBoss->cleared,
+            "save/load must preserve a completed boss node for correct resume handling");
 
     AudioSettings settings;
     settings.masterVolume = 0.42f;
@@ -296,6 +340,51 @@ void TestCombat() {
         }
     }
 
+    // --- Encounter HP, armor and intent pressure scale with route depth. ---
+    {
+        DagMapData generated = GenerateDagMap("combat-depth-scaling");
+        int earlyNodeId = -1;
+        int lateNodeId = -1;
+        for (const MapNode& node : generated.nodes) {
+            if (node.layer == 1 && earlyNodeId < 0) earlyNodeId = node.id;
+            if (node.layer == 7 && lateNodeId < 0) lateNodeId = node.id;
+        }
+        Require(earlyNodeId >= 0 && lateNodeId >= 0, "test map is missing depth-scaling nodes");
+
+        GameState early = MakeCombatTestState();
+        early.map = generated;
+        early.map.currentNodeId = earlyNodeId;
+        GameState late = early;
+        late.map.currentNodeId = lateNodeId;
+        Rng earlyRng("same-encounter-depth");
+        Rng lateRng("same-encounter-depth");
+        engine.StartCombat(early, NodeType::Combat, earlyRng);
+        engine.StartCombat(late, NodeType::Combat, lateRng);
+        Require(early.combat.depth == 0 && late.combat.depth == 6,
+                "combat depth must derive from the current map layer");
+        Require(early.combat.enemies.size() == late.combat.enemies.size(),
+                "same-seed encounter composition should be stable across depths");
+        for (std::size_t index = 0; index < early.combat.enemies.size(); ++index) {
+            const EnemyInstance& low = early.combat.enemies[index];
+            const EnemyInstance& high = late.combat.enemies[index];
+            Require(low.defId == high.defId && high.maxHp == low.maxHp + 18 &&
+                    high.intentDamageBonus == 3 && high.armor >= low.armor,
+                    "later route encounters must gain HP, armor, and intent damage");
+        }
+
+        GameState boss = MakeCombatTestState();
+        boss.map = generated;
+        const auto bossNode = std::find_if(boss.map.nodes.begin(), boss.map.nodes.end(),
+            [](const MapNode& node) { return node.type == NodeType::Boss; });
+        Require(bossNode != boss.map.nodes.end(), "test map is missing its boss node");
+        boss.map.currentNodeId = bossNode->id;
+        Rng bossRng("boss-depth-scaling");
+        engine.StartCombat(boss, NodeType::Boss, bossRng);
+        Require(boss.combat.enemies[0].maxHp == 245 &&
+                boss.combat.enemies[0].intentDamageBonus == 4,
+                "final-layer boss scaling must be applied");
+    }
+
     // --- Opening hand size: perks, accessories and the elite-win bonus. ---
     {
         GameState state = MakeCombatTestState();
@@ -377,6 +466,25 @@ void TestCombat() {
         Require(engine.PlayCard(state, 0, 0, rng) == CombatActionResult::Invalid,
                 "cards cannot be played outside the player turn");
         Require(!engine.SelectCard(state, 0), "SelectCard must fail outside the player turn");
+    }
+
+    // --- Self-use healing and armor cards require no enemy target. ---
+    {
+        GameState state = MakeCombatTestState();
+        Rng rng("combat-self-card-test");
+        engine.StartCombat(state, NodeType::Combat, rng);
+        state.combat.enemies = {MakeTestEnemy("rifleman")};
+        state.combat.pile.hand = {{1U, "field_medic", false}};
+        state.player.hp = 50;
+        Require(engine.PlayCard(state, 0U, 999U, rng) == CombatActionResult::CardPlayed &&
+                    state.player.hp == 62,
+                "self-healing cards must resolve without selecting an enemy");
+
+        state.combat.pile.hand = {{2U, "field_brace", false}};
+        state.player.armor = 0;
+        Require(engine.PlayCard(state, 0U, 999U, rng) == CombatActionResult::CardPlayed &&
+                    state.player.armor == 7,
+                "self-armor cards must resolve without selecting an enemy");
     }
 
     // --- Damage math: base damage, armor, pierce, ArmorBreak, crit, multi-hit, Suppressed. ---
@@ -804,21 +912,55 @@ void TestCombat() {
     }
 }
 
+std::vector<SelfTestResult> gLastResults;
+
 } // namespace
 
+const std::vector<SelfTestResult>& LastSelfTestResults() {
+    return gLastResults;
+}
+
 int RunSelfTests() {
-    try {
-        TestRng();
-        TestDataAndDeck();
-        TestDagMap();
-        TestStorage();
-        TestCombat();
-        std::cout << "[PASS] RNG, data, deck, DAG map, storage, and combat tests passed.\n";
-        return 0;
-    } catch (const std::exception& exception) {
-        std::cerr << "[FAIL] " << exception.what() << '\n';
-        return 1;
+    struct Suite {
+        const char* name;
+        void (*run)();
+    };
+    static const Suite suites[] = {
+        {"Seeded PRNG", TestRng},
+        {"Static data and deck engine", TestDataAndDeck},
+        {"DAG map (128 seeds, reachability and crossings)", TestDagMap},
+        {"Save/settings serialization and corruption guards", TestStorage},
+        {"Combat FSM and damage pipeline", TestCombat}
+    };
+
+    gLastResults.clear();
+    gLastResults.reserve(sizeof(suites) / sizeof(suites[0]));
+    int failures = 0;
+    for (const Suite& suite : suites) {
+        SelfTestResult result;
+        result.name = suite.name;
+        try {
+            suite.run();
+            result.passed = true;
+            result.detail = "passed";
+            std::cout << "[PASS] " << result.name << '\n';
+        } catch (const std::exception& exception) {
+            result.passed = false;
+            result.detail = exception.what();
+            std::cerr << "[FAIL] " << result.name << ": " << result.detail << '\n';
+            ++failures;
+        } catch (...) {
+            result.passed = false;
+            result.detail = "unknown exception";
+            std::cerr << "[FAIL] " << result.name << ": " << result.detail << '\n';
+            ++failures;
+        }
+        gLastResults.push_back(std::move(result));
     }
+
+    std::cout << "[SUMMARY] " << (gLastResults.size() - static_cast<std::size_t>(failures))
+              << '/' << gLastResults.size() << " suites passed.\n";
+    return failures == 0 ? 0 : 1;
 }
 
 } // namespace pz

@@ -64,6 +64,7 @@ void App::Run() {
         HandleInput();
         BeginDrawing();
         ClearBackground(Theme::Background);
+        DrawTacticalBackground();
         Draw();
         EndDrawing();
     }
@@ -108,8 +109,10 @@ void App::Draw() {
 
     const bool modalWasOpen = modals_.IsOpen();
     if (modalWasOpen) {
+        SetHitboxInputEnabled(true);
         DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(Theme::Background, 0.72f));
     } else {
+        SetHitboxInputEnabled(!state_.showF1Overlay && !state_.showF2Console);
         switch (state_.screen) {
             case ScreenState::Title:
                 DrawMainMenu();
@@ -131,8 +134,12 @@ void App::Draw() {
         }
     }
 
-    if (modalWasOpen) HandleModalAction(modals_.Draw(state_));
-    DrawDebugOverlays();
+    if (modalWasOpen) {
+        HandleModalAction(modals_.Draw(state_));
+    } else {
+        SetHitboxInputEnabled(true);
+        DrawDebugOverlays();
+    }
 
     if (!notice_.empty() && GetTime() < noticeUntil_) {
         const float width = static_cast<float>(GetScreenWidth());
@@ -141,6 +148,7 @@ void App::Draw() {
                   16.0f, Theme::Amber);
     }
     drawFX();
+    SetHitboxInputEnabled(true);
     SetHitboxInputOffset({0.0f, 0.0f});
     EndMode2D();
 }
@@ -339,34 +347,64 @@ void App::DrawResultScreen(bool victory) {
               {panel.x + 34.0f, panel.y + 100.0f}, 20.0f, Theme::Text);
     DrawLabel(TextFormat("NODES CLEARED  %d  |  KILLS  %d", state_.stats.nodesCleared, state_.stats.kills),
               {panel.x + 34.0f, panel.y + 145.0f}, 16.0f, Theme::MutedText);
-    if (DrawButton({panel.x + 34.0f, panel.y + 205.0f, 215.0f, 48.0f}, u8"返回主畫面")) {
-        SaveAndReturnToMenu();
+    if (DrawButton({panel.x + 34.0f, panel.y + 205.0f, 215.0f, 48.0f},
+                   debugBossTestActive_ ? u8"恢復測試前進度" : u8"返回主畫面")) {
+        if (debugBossTestActive_) RestoreDebugBossTest();
+        else SaveAndReturnToMenu();
     }
-    if (DrawButton({panel.x + 275.0f, panel.y + 205.0f, 285.0f, 48.0f}, u8"結束測試並回主畫面")) {
-        EndRun();
-        state_.screen = ScreenState::Title;
-        RefreshContinueAvailability();
+    if (DrawButton({panel.x + 275.0f, panel.y + 205.0f, 285.0f, 48.0f},
+                   debugBossTestActive_ ? u8"結束 Boss 測試" : u8"結束測試並回主畫面")) {
+        if (debugBossTestActive_) RestoreDebugBossTest();
+        else {
+            EndRun();
+            state_.screen = ScreenState::Title;
+            RefreshContinueAvailability();
+        }
     }
 }
 
 void App::DrawDebugOverlays() {
-    const float width = static_cast<float>(GetScreenWidth());
-    const float height = static_cast<float>(GetScreenHeight());
-    if (state_.showF1Overlay) {
-        const Rectangle panel{18.0f, height - 122.0f, 300.0f, 72.0f};
-        DrawPanel(panel, true);
-        DrawLabel("F1 MONITOR", {panel.x + 12.0f, panel.y + 8.0f}, 15.0f, Theme::Green);
-        DrawLabel(TextFormat("LAYERS %d  NODES %d  CLEARED %d", state_.map.layerCount,
-                             static_cast<int>(state_.map.nodes.size()), state_.stats.nodesCleared),
-                  {panel.x + 12.0f, panel.y + 37.0f}, 13.0f, Theme::Text);
-    }
+    if (state_.showF1Overlay) devTools_.DrawF1(state_);
     if (state_.showF2Console) {
-        const Rectangle panel{width - 318.0f, height - 122.0f, 300.0f, 72.0f};
-        DrawPanel(panel, true);
-        DrawLabel("F2 DEBUG CONSOLE", {panel.x + 12.0f, panel.y + 8.0f}, 15.0f, Theme::Amber);
-        DrawLabel(TextFormat("SEED %s  |  NODE %d", state_.seed.c_str(), state_.map.currentNodeId),
-                  {panel.x + 12.0f, panel.y + 37.0f}, 13.0f, Theme::Text);
+        const DevToolAction action = devTools_.DrawF2(state_, combatRng_);
+        if (action == DevToolAction::StartBossTest) StartBossTest();
     }
+}
+
+void App::StartBossTest() {
+    if (state_.screen != ScreenState::Map || state_.map.nodes.empty()) {
+        SetNotice(u8"Boss 測試僅能從有效地圖啟動。", 3.0);
+        return;
+    }
+    const auto boss = std::find_if(state_.map.nodes.begin(), state_.map.nodes.end(),
+        [](const MapNode& node) { return node.type == NodeType::Boss; });
+    if (boss == state_.map.nodes.end()) {
+        SetNotice(u8"目前地圖找不到 Boss 節點。", 3.0);
+        return;
+    }
+
+    debugBossStateSnapshot_ = state_;
+    debugBossEngineSnapshot_ = combatEngine_;
+    debugBossTestActive_ = true;
+    state_.map.currentNodeId = boss->id;
+    if (MapNode* currentBoss = FindMapNode(state_.map, boss->id)) {
+        currentBoss->visited = true;
+        currentBoss->cleared = false;
+    }
+    Rng debugRng(state_.seed + "-debug-boss");
+    combatEngine_.StartCombat(state_, NodeType::Boss, debugRng);
+    state_.screen = ScreenState::Combat;
+    SetNotice(u8"Boss 測試戰開始；退出後會恢復原進度，不會寫入存檔。", 4.0);
+}
+
+void App::RestoreDebugBossTest() {
+    if (!debugBossTestActive_) return;
+    state_ = std::move(debugBossStateSnapshot_);
+    combatEngine_ = debugBossEngineSnapshot_;
+    combatView_ = CombatView{};
+    pendingNodeId_ = -1;
+    debugBossTestActive_ = false;
+    SetNotice(u8"Boss 測試結束，已恢復測試前進度。", 3.0);
 }
 
 void App::StartNewRun(ClassId classId, const std::string& seed) {
@@ -443,7 +481,11 @@ bool App::ContinueRun() {
         return false;
     }
     loaded.audio = state_.audio;
-    loaded.screen = ScreenState::Map;
+    const MapNode* loadedNode = FindMapNode(loaded.map, loaded.map.currentNodeId);
+    if (loaded.player.hp <= 0) loaded.screen = ScreenState::GameOver;
+    else if (loadedNode != nullptr && loadedNode->type == NodeType::Boss && loadedNode->cleared) {
+        loaded.screen = ScreenState::Victory;
+    } else loaded.screen = ScreenState::Map;
     loaded.showF1Overlay = false;
     loaded.showF2Console = false;
     state_ = std::move(loaded);
@@ -454,6 +496,10 @@ bool App::ContinueRun() {
     pendingNodeId_ = -1;
     seedInputFocused_ = false;
     hasContinueSave_ = true;
+    if (state_.screen == ScreenState::Map && state_.player.nextExp > 0 &&
+        state_.player.exp >= state_.player.nextExp) {
+        OpenPendingLevelUp();
+    }
     SetNotice(u8"行動進度已載入。", 3.0);
     return true;
 }
@@ -516,18 +562,25 @@ void App::CompleteCurrentNode() {
 
 void App::HandleCombatVictory() {
     Sound::play(SoundEvent::Victory);
+    if (debugBossTestActive_) {
+        state_.screen = ScreenState::Victory;
+        pendingNodeId_ = -1;
+        SetNotice(u8"Boss 測試戰勝利；選擇恢復即可保留原本存檔。", 4.0);
+        return;
+    }
     const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
     const NodeType type = node != nullptr ? node->type : NodeType::Combat;
 
-    // Experience and supply rewards scale with encounter difficulty.
-    int expReward = 25;
-    int moneyReward = 15;
+    // Rewards rise with route depth so later shops remain viable after stronger fights.
+    const int depth = node != nullptr ? std::clamp(node->layer - 1, 0, 7) : 0;
+    int expReward = 25 + depth * 5;
+    int moneyReward = 25 + depth * 4;
     if (type == NodeType::Elite) {
-        expReward = 50;
-        moneyReward = 35;
+        expReward = 50 + depth * 8;
+        moneyReward = 50 + depth * 8;
     } else if (type == NodeType::Boss) {
-        expReward = 100;
-        moneyReward = 60;
+        expReward = 125;
+        moneyReward = 100;
     }
     const long long awarded = std::max(0LL, static_cast<long long>(expReward));
     state_.player.exp = static_cast<int>(std::min<long long>(std::numeric_limits<int>::max(),
@@ -545,6 +598,11 @@ void App::HandleCombatVictory() {
 
 void App::HandleCombatDefeat() {
     state_.screen = ScreenState::GameOver;
+    if (debugBossTestActive_) {
+        pendingNodeId_ = -1;
+        SetNotice(u8"Boss 測試戰失敗；選擇恢復即可保留原本存檔。", 4.0);
+        return;
+    }
     pendingNodeId_ = -1;
     SaveGame(state_);
     SetNotice(u8"行動人員陣亡，任務已終止。", 5.0);
@@ -559,8 +617,8 @@ bool App::OpenPendingLevelUp() {
     state_.player.nextExp = static_cast<int>(std::min<long long>(nextThreshold,
         std::numeric_limits<int>::max()));
     modals_.OpenLevelUp(state_);
-    const StorageResult saved = SaveGame(state_);
-    if (!saved) SetNotice(std::string("SAVE WARNING: ") + saved.message, 5.0);
+    // Persist after the player selects a perk. A crash while the choice is open
+    // must not consume the level-up without granting its reward.
     return true;
 }
 

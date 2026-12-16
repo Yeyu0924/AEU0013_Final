@@ -4,6 +4,7 @@
 #include "core/Types.hpp"
 #include "engine/CombatEngine.hpp"
 #include "ui/CombatView.hpp"
+#include "ui/DevTools.hpp"
 #include "ui/Modals.hpp"
 
 #include <string>
@@ -25,8 +26,12 @@ private:
     bool hasContinueSave_ = false;
     bool initialized_ = false;
     Modals modals_;
+    DevTools devTools_;
     CombatEngine combatEngine_;
+    CombatEngine debugBossEngineSnapshot_;
     CombatView combatView_;
+    GameState debugBossStateSnapshot_;
+    bool debugBossTestActive_ = false;
     Rng combatRng_{0};
     int pendingNodeId_ = -1;
     double noticeUntil_ = 0.0;
@@ -39,6 +44,8 @@ private:
     void DrawCombatScreen();
     void DrawResultScreen(bool victory);
     void DrawDebugOverlays();
+    void StartBossTest();
+    void RestoreDebugBossTest();
 
     void StartNewRun(ClassId classId, const std::string& seed);
     bool ContinueRun();

@@ -31,6 +31,9 @@ public:
 private:
     int viewedPile_ = 0; // 0: closed, 1: draw pile, 2: discard pile
     float handScrollOffset_ = 0.0f;
+    int lastCardClickIndex_ = -1;
+    double lastCardClickTime_ = -1.0;
+    bool targetingMode_ = false;
     std::vector<float> cardLift_;
 };
 

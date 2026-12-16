@@ -16,7 +16,7 @@ int main(int argc, char* argv[]) {
 
     constexpr int kScreenWidth = 1280;
     constexpr int kScreenHeight = 720;
-    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_HIGHDPI);
     InitWindow(kScreenWidth, kScreenHeight, "Protocol Zero | Tactical Roguelike RPG");
     if (!IsWindowReady()) {
         std::cerr << "[ERROR] raylib window initialization failed." << std::endl;

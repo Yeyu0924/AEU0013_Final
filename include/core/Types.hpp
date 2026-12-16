@@ -246,6 +246,7 @@ struct EnemyInstance {
     int maxHp = 40;
     int armor = 0;
     int patternIndex = 0;
+    int intentDamageBonus = 0;
     bool isCharging = false;
     EnemyIntent currentIntent;
     std::vector<StatusEffect> statuses;
@@ -284,6 +285,7 @@ enum class CombatPhase {
 struct CombatState {
     CombatPhase phase = CombatPhase::PlayerTurn;
     int turnNumber = 1;
+    int depth = 0;
     int ap = 3;
     int maxAp = 3;
     int selectedHandIndex = -1; // -1 表示未選卡，直接點敵人將觸發快速射擊
@@ -324,6 +326,7 @@ struct RunStats {
     int kills = 0;
     int turnsTaken = 0;
     int nodesCleared = 0;
+    int pendingEliteDrawBonus = 0;
 };
 
 struct AudioSettings {

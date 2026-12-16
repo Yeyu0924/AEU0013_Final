@@ -24,6 +24,17 @@ void DrawLabel(const std::string& text, Vector2 position, float size, Color tint
     DrawTextEx(RendererFont(), text.c_str(), position, size, 1.0f, tint);
 }
 
+void DrawOutlinedCardLabel(const std::string& text, Vector2 position, float size, Color tint) {
+    const Font& font = RendererFont();
+    const Color outline{0, 0, 0, 235};
+    constexpr float stroke = 1.0f;
+    DrawTextEx(font, text.c_str(), {position.x - stroke, position.y}, size, 1.0f, outline);
+    DrawTextEx(font, text.c_str(), {position.x + stroke, position.y}, size, 1.0f, outline);
+    DrawTextEx(font, text.c_str(), {position.x, position.y - stroke}, size, 1.0f, outline);
+    DrawTextEx(font, text.c_str(), {position.x, position.y + stroke}, size, 1.0f, outline);
+    DrawTextEx(font, text.c_str(), position, size, 1.0f, tint);
+}
+
 // ---------------------------------------------------------------------------
 // UTF-8 aware text helpers: CJK descriptions have no spaces, so wrapping and
 // truncation happen per codepoint.
@@ -199,41 +210,118 @@ void DrawEnemySlot(Rectangle bounds, const EnemyInstance& enemy, bool hovered) {
               IntentColor(enemy));
 }
 
-void DrawHandCard(Rectangle bounds, const CardDef& card, bool selected, bool playable) {
-    DrawPanel(bounds, selected && playable);
+void DrawCardGlyph(CardCategory category, Vector2 center, float size, Color tint) {
+    const float half = size * 0.5f;
+    if (category == CardCategory::Attack) {
+        DrawCircleLines(static_cast<int>(center.x), static_cast<int>(center.y), half * 0.72f, tint);
+        DrawCircleV(center, half * 0.16f, tint);
+        DrawLineEx({center.x - half, center.y}, {center.x + half, center.y}, 1.5f, tint);
+        DrawLineEx({center.x, center.y - half}, {center.x, center.y + half}, 1.5f, tint);
+    } else if (category == CardCategory::Defense) {
+        const Vector2 top{center.x, center.y - half};
+        const Vector2 left{center.x - half * 0.82f, center.y - half * 0.48f};
+        const Vector2 right{center.x + half * 0.82f, center.y - half * 0.48f};
+        const Vector2 bottom{center.x, center.y + half};
+        DrawTriangle(top, left, right, Fade(tint, 0.35f));
+        DrawTriangle(left, bottom, right, Fade(tint, 0.35f));
+        DrawLineEx(top, left, 1.5f, tint);
+        DrawLineEx(top, right, 1.5f, tint);
+        DrawLineEx(left, bottom, 1.5f, tint);
+        DrawLineEx(right, bottom, 1.5f, tint);
+    } else {
+        const Vector2 a{center.x + half * 0.12f, center.y - half};
+        const Vector2 b{center.x - half * 0.48f, center.y + half * 0.08f};
+        const Vector2 c{center.x - half * 0.04f, center.y + half * 0.08f};
+        const Vector2 d{center.x - half * 0.18f, center.y + half};
+        const Vector2 e{center.x + half * 0.5f, center.y - half * 0.1f};
+        DrawTriangle(a, b, e, tint);
+        DrawTriangle(b, c, d, tint);
+        DrawTriangle(c, e, d, tint);
+    }
+}
 
-    // Category stripe.
-    DrawRectangleRec({bounds.x + 1.0f, bounds.y + 1.0f, bounds.width - 2.0f, 5.0f},
-                     CategoryColor(card.category));
+std::string CardFooter(const CardDef& card) {
+    std::string value;
+    if (card.damage > 0) value = u8"傷害 " + std::to_string(card.damage) + u8"×" + std::to_string(card.hits);
+    if (card.healing > 0) value += (value.empty() ? "" : "  |  ") + std::string(u8"治療 ") + std::to_string(card.healing);
+    if (card.armorGain > 0) value += (value.empty() ? "" : "  |  ") + std::string(u8"護甲 +") + std::to_string(card.armorGain);
+    if (card.reloadFull) value += (value.empty() ? "" : "  |  ") + std::string(u8"補滿彈匣");
+    if (card.drawCards > 0) value += (value.empty() ? "" : "  |  ") + std::string(u8"抽 ") + std::to_string(card.drawCards);
+    return value.empty() ? card.description : value;
+}
 
-    DrawLabel(FitText(card.name, 14.0f, bounds.width - 20.0f),
-              {bounds.x + 10.0f, bounds.y + 12.0f}, 14.0f, Theme::Text);
+void DrawHandCard(Rectangle bounds, const CardDef& card, bool selected, bool playable,
+                  bool targeting) {
+    const Color accent = CategoryColor(card.category);
+    const float roundness = 0.09f;
+    DrawRectangleRounded({bounds.x + 3.0f, bounds.y + 5.0f, bounds.width, bounds.height},
+                         roundness, 8, Color{0, 0, 0, 145});
+    DrawRectangleRounded(bounds, roundness, 8, Color{12, 19, 27, 255});
+    DrawRectangleGradientV(static_cast<int>(bounds.x + 2.0f), static_cast<int>(bounds.y + 2.0f),
+                           static_cast<int>(bounds.width - 4.0f), static_cast<int>(bounds.height - 4.0f),
+                           Fade(accent, 38), Color{12, 19, 27, 255});
+    DrawRectangleRoundedLinesEx(bounds, roundness, 8,
+        targeting ? 3.0f : (selected ? 2.2f : 1.1f),
+        targeting ? Theme::Amber : (selected ? accent : Theme::Border));
+    DrawRectangleRounded({bounds.x + 2.0f, bounds.y + 8.0f, 4.0f, bounds.height - 16.0f},
+                         0.5f, 4, accent);
 
-    // Cost badges.
-    float costX = bounds.x + 10.0f;
+    DrawOutlinedCardLabel(FitText(card.name, 16.5f, bounds.width - 48.0f),
+                          {bounds.x + 12.0f, bounds.y + 10.0f}, 16.5f,
+                          selected ? Theme::Text : Fade(Theme::Text, 0.96f));
+    DrawCardGlyph(card.category, {bounds.x + bounds.width - 20.0f, bounds.y + 21.0f},
+                  16.0f, accent);
+
+    float costX = bounds.x + 12.0f;
     if (card.apCost > 0) {
-        const std::string apText = u8"AP " + std::to_string(card.apCost);
-        DrawLabel(apText, {costX, bounds.y + 34.0f}, 12.0f, Theme::Amber);
-        costX += MeasureTextEx(RendererFont(), apText.c_str(), 12.0f, 1.0f).x + 10.0f;
+        const std::string cost = "AP " + std::to_string(card.apCost);
+        const float badgeWidth = MeasureTextEx(RendererFont(), cost.c_str(), 12.0f, 1.0f).x + 14.0f;
+        DrawRectangleRounded({costX, bounds.y + 33.0f, badgeWidth, 20.0f}, 0.35f, 6,
+                             Color{69, 48, 23, 235});
+        DrawOutlinedCardLabel(cost, {costX + 7.0f, bounds.y + 36.0f}, 12.0f, Theme::Amber);
+        costX += badgeWidth + 6.0f;
     }
     if (card.ammoCost > 0) {
-        DrawLabel(u8"彈 " + std::to_string(card.ammoCost),
-                  {costX, bounds.y + 34.0f}, 12.0f, Theme::Cyan);
+        const std::string cost = u8"彈藥 " + std::to_string(card.ammoCost);
+        const float badgeWidth = MeasureTextEx(RendererFont(), cost.c_str(), 12.0f, 1.0f).x + 14.0f;
+        DrawRectangleRounded({costX, bounds.y + 33.0f, badgeWidth, 20.0f}, 0.35f, 6,
+                             Color{19, 52, 65, 235});
+        DrawOutlinedCardLabel(cost, {costX + 7.0f, bounds.y + 36.0f}, 12.0f, Theme::Cyan);
     }
 
-    // Description, wrapped to at most 4 lines.
-    std::vector<std::string> lines = WrapText(card.description, 12.0f, bounds.width - 20.0f);
-    if (lines.size() > 4) {
-        lines.resize(4);
-        lines.back() = FitText(lines.back(), 12.0f, bounds.width - 34.0f) + u8"…";
+    DrawLineEx({bounds.x + 12.0f, bounds.y + 57.0f},
+               {bounds.x + bounds.width - 12.0f, bounds.y + 57.0f},
+               1.0f, Fade(accent, 120));
+    std::vector<std::string> lines = WrapText(card.description, 14.0f, bounds.width - 24.0f);
+    if (lines.size() > 4U) {
+        lines.resize(4U);
+        lines.back() = FitText(lines.back(), 14.0f, bounds.width - 34.0f) + u8"…";
     }
-    float lineY = bounds.y + 54.0f;
+    float lineY = bounds.y + 63.0f;
     for (const std::string& line : lines) {
-        DrawLabel(line, {bounds.x + 10.0f, lineY}, 12.0f, Theme::MutedText);
+        DrawOutlinedCardLabel(line, {bounds.x + 12.0f, lineY}, 14.0f, Theme::MutedText);
         lineY += 15.0f;
     }
 
-    if (!playable) DrawRectangleRec(bounds, WithAlpha(Theme::Background, 140));
+    const float footerY = bounds.y + bounds.height - 25.0f;
+    DrawLineEx({bounds.x + 12.0f, footerY - 5.0f},
+               {bounds.x + bounds.width - 12.0f, footerY - 5.0f},
+               1.0f, Fade(Theme::Border, 180));
+    DrawOutlinedCardLabel(FitText(CardFooter(card), 11.5f, bounds.width - 24.0f),
+                          {bounds.x + 12.0f, footerY}, 11.5f, accent);
+
+    if (targeting) {
+        DrawRectangleRounded({bounds.x + 8.0f, bounds.y + 7.0f, bounds.width - 16.0f, 20.0f},
+                             0.3f, 6, Fade(Theme::Amber, 235));
+        DrawOutlinedCardLabel(u8"選擇目標…", {bounds.x + 14.0f, bounds.y + 9.0f},
+                              12.0f, Theme::Background);
+    } else if (!playable) {
+        DrawRectangleRounded({bounds.x + 8.0f, bounds.y + bounds.height - 48.0f,
+                              bounds.width - 16.0f, 18.0f}, 0.3f, 6,
+                             Fade(Theme::Background, 180));
+        DrawLabel(u8"行動點／彈藥不足", {bounds.x + 13.0f, bounds.y + bounds.height - 46.0f},
+                  10.0f, Theme::MutedText);
+    }
 }
 
 void DrawPlayerPanel(Rectangle bounds, const GameState& state) {
@@ -400,7 +488,11 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     const std::size_t handSize = combat.pile.hand.size();
     const bool playerTurn = combat.phase == CombatPhase::PlayerTurn &&
                             !CombatEngine::IsOver(combat) && viewedPile_ == 0;
-    if (combat.selectedHandIndex >= static_cast<int>(handSize)) combat.selectedHandIndex = -1;
+    if (combat.selectedHandIndex >= static_cast<int>(handSize)) {
+        combat.selectedHandIndex = -1;
+        targetingMode_ = false;
+        lastCardClickIndex_ = -1;
+    }
 
     std::vector<Rectangle> enemyRects;
     enemyRects.reserve(enemyCount);
@@ -437,7 +529,7 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     handScrollOffset_ = std::clamp(handScrollOffset_, 0.0f, maxHandScroll);
     for (std::size_t i = 0; i < handSize; ++i) {
         const float x = handArea.x + static_cast<float>(i) * (cardWidth + cardGap) - handScrollOffset_;
-        cardRects.push_back({x, handArea.y + 18.0f, cardWidth, 160.0f});
+        cardRects.push_back({x, handArea.y + 18.0f, cardWidth, 172.0f});
     }
 
     CardDef selectedCardDef{};
@@ -476,6 +568,9 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
         const bool canDraw = !combat.pile.drawPile.empty() || !combat.pile.discardPile.empty();
         const CombatActionResult result = engine.PlayCard(state, handIndex, targetIndex, rng);
         if (result == CombatActionResult::Invalid) return;
+        targetingMode_ = false;
+        lastCardClickIndex_ = -1;
+        lastCardClickTime_ = -1.0;
 
         Sound::play(SoundEvent::CardPlay);
         if (definition != nullptr && card.damage > 0 && card.ammoCost > 0) {
@@ -528,24 +623,62 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
             viewedPile_ = 2;
             inputHandled = true;
         }
-        if (playerTurn) {
+        if (playerTurn && HitboxInputEnabled()) {
             if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
                 combat.selectedHandIndex = -1;
+                targetingMode_ = false;
+                lastCardClickIndex_ = -1;
+                lastCardClickTime_ = -1.0;
                 inputHandled = true;
             }
             if (!inputHandled && HitboxContains(handArea, HitboxMousePosition())) {
                 for (std::size_t i = 0; i < handSize; ++i) {
-                    if (HitboxClicked(cardRects[i])) {
+                    if (!HitboxClicked(cardRects[i])) continue;
+                    const double now = GetTime();
+                    const bool doubleClick = lastCardClickIndex_ == static_cast<int>(i) &&
+                        lastCardClickTime_ >= 0.0 && now - lastCardClickTime_ <= 0.34;
+                    const CardInstance instance = combat.pile.hand[i];
+                    const CardDef* definition = GetCardDef(instance.cardId);
+                    const CardDef card = definition != nullptr
+                        ? GetEffectiveCardDef(*definition, instance.upgraded) : CardDef{};
+
+                    if (doubleClick) {
+                        lastCardClickIndex_ = -1;
+                        lastCardClickTime_ = -1.0;
+                        if (combat.selectedHandIndex != static_cast<int>(i)) engine.SelectCard(state, i);
+                        if (card.apCost <= combat.ap && card.ammoCost <= state.player.ammo) {
+                            if (card.target == TargetType::SingleEnemy) {
+                                targetingMode_ = true;
+                                Sound::play(SoundEvent::UiClick);
+                            } else {
+                                playCardWithFeedback(i, 0U);
+                            }
+                        } else {
+                            targetingMode_ = false;
+                            Sound::play(SoundEvent::Error);
+                        }
+                    } else {
                         if (engine.SelectCard(state, i)) Sound::play(SoundEvent::UiClick);
-                        inputHandled = true;
-                        break;
+                        targetingMode_ = false;
+                        lastCardClickIndex_ = static_cast<int>(i);
+                        lastCardClickTime_ = now;
                     }
+                    inputHandled = true;
+                    break;
                 }
             }
             if (!inputHandled) {
                 for (std::size_t i = 0; i < enemyCount; ++i) {
                     if (!HitboxClicked(enemyRects[i])) continue;
                     if (combat.selectedHandIndex >= 0) {
+                        const CardInstance& selectedInstance = combat.pile.hand[
+                            static_cast<std::size_t>(combat.selectedHandIndex)];
+                        const CardDef* selectedDefinition = GetCardDef(selectedInstance.cardId);
+                        if (selectedDefinition != nullptr && selectedDefinition->target == TargetType::Self) {
+                            // Self cards never consume an enemy click as an implicit target.
+                            inputHandled = true;
+                            break;
+                        }
                         playCardWithFeedback(static_cast<std::size_t>(combat.selectedHandIndex), i);
                     } else {
                         quickShotWithFeedback(i);
@@ -614,6 +747,9 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
             if (!inputHandled && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
                 combat.selectedHandIndex >= 0) {
                 combat.selectedHandIndex = -1;
+                targetingMode_ = false;
+                lastCardClickIndex_ = -1;
+                lastCardClickTime_ = -1.0;
             }
         }
     }
@@ -628,6 +764,15 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     }
     DrawButton(drawPileButton, TextFormat("抽牌堆 %d", static_cast<int>(combat.pile.drawPile.size())));
     DrawButton(discardPileButton, TextFormat("棄牌堆 %d", static_cast<int>(combat.pile.discardPile.size())));
+    if (playerTurn && selectedCard != nullptr) {
+        const std::string hint = targetingMode_ ? u8"目標模式：點擊要攻擊的敵人"
+            : (selectedCard->target == TargetType::SingleEnemy
+                ? u8"雙擊卡牌進入目標模式，或直接點擊敵人"
+                : (selectedCard->target == TargetType::Self
+                    ? u8"雙擊卡牌即可對自己施放" : u8"雙擊卡牌即可對全體施放"));
+        DrawLabel(hint, {toolbar.x + 178.0f, toolbar.y + 7.0f}, 11.0f,
+                  targetingMode_ ? Theme::Amber : Theme::MutedText);
+    }
 
     for (std::size_t i = 0; i < enemyCount; ++i) {
         DrawEnemySlot(enemyRects[i], combat.enemies[i], HitboxHovered(enemyRects[i]));
@@ -648,7 +793,8 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
         cardLift_[i] = Lerp(cardLift_[i], hovered ? 10.0f : 0.0f, animation);
         Rectangle drawBounds = cardRects[i];
         drawBounds.y -= cardLift_[i];
-        DrawHandCard(drawBounds, card, combat.selectedHandIndex == static_cast<int>(i), playable);
+        DrawHandCard(drawBounds, card, combat.selectedHandIndex == static_cast<int>(i), playable,
+                     targetingMode_ && combat.selectedHandIndex == static_cast<int>(i));
     }
     EndScissorMode();
     if (handSize == 0) {
@@ -665,7 +811,11 @@ CombatViewResult CombatView::Draw(GameState& state, CombatEngine& engine, Rng& r
     const int ammoCapacity = std::max(0, AmmoCapacity(state.player));
     DrawButton(reloadButton, u8"快速換彈 1 AP",
                playerTurn && combat.ap > 0 && state.player.ammo < ammoCapacity);
-    if (needsConfirm) DrawButton(confirmButton, u8"打出已選卡牌", true);
+    if (needsConfirm) {
+        DrawButton(confirmButton,
+            selectedCard->target == TargetType::Self ? u8"施放於自己" : u8"施放於全體敵人",
+            true);
+    }
 
     const std::size_t consumableCount = std::min<std::size_t>(state.player.consumables.size(), 3U);
     const float buttonGap = 4.0f;

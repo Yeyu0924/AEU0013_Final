@@ -25,12 +25,15 @@ bool InitializeRenderer(int fontSize = 24);
 void ShutdownRenderer();
 const Font& RendererFont();
 
+void DrawTacticalBackground();
 void DrawPanel(Rectangle bounds, bool highlighted = false);
 bool DrawButton(Rectangle bounds, const char* label, bool enabled = true);
 void DrawHealthArmorBar(Rectangle bounds, int hp, int maxHp, int armor, int maxArmor);
 void DrawNodeIcon(NodeType type, Vector2 center, float size, Color tint = WHITE);
 
 void SetHitboxInputOffset(Vector2 offset);
+void SetHitboxInputEnabled(bool enabled);
+bool HitboxInputEnabled();
 Vector2 HitboxMousePosition();
 bool HitboxContains(Rectangle bounds, Vector2 point);
 bool HitboxHovered(Rectangle bounds);
