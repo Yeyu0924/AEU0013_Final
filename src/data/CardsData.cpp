@@ -70,13 +70,13 @@ const std::vector<CardDef>& GetCardDefs() {
         card.ignoreArmor = true; card.exhaust = true; SetUpgrade(card, u8"傷害 +5。", 5); result.push_back(card);
         card = MakeCard("counterfire", u8"反制射擊", u8"造成 10 點傷害並抽 1 張牌。", CardCategory::Attack, 1, 1, 10);
         card.drawCards = 1; SetUpgrade(card, u8"傷害 +3。", 3); result.push_back(card);
-        card = MakeCard("field_brace", u8"戰術架勢", u8"獲得 7 點護甲。", CardCategory::Defense, 1, 0);
+        card = MakeCard("field_brace", u8"戰術架勢", u8"獲得 7 點護甲。", CardCategory::Defense, 1, 0, 0, 1, TargetType::Self);
         card.armorGain = 7; SetUpgrade(card, u8"護甲 +3。", 0, 3); result.push_back(card);
-        card = MakeCard("tactical_cover", u8"交替掩護", u8"獲得 4 點護甲並抽 1 張牌。", CardCategory::Defense, 1, 0);
+        card = MakeCard("tactical_cover", u8"交替掩護", u8"獲得 4 點護甲並抽 1 張牌。", CardCategory::Defense, 1, 0, 0, 1, TargetType::Self);
         card.armorGain = 4; card.drawCards = 1; SetUpgrade(card, u8"護甲 +3。", 0, 3); result.push_back(card);
-        card = MakeCard("barricade", u8"快速築掩體", u8"獲得 10 點護甲。", CardCategory::Defense, 2, 0);
+        card = MakeCard("barricade", u8"快速築掩體", u8"獲得 10 點護甲。", CardCategory::Defense, 2, 0, 0, 1, TargetType::Self);
         card.armorGain = 10; SetUpgrade(card, u8"護甲 +4。", 0, 4); result.push_back(card);
-        card = MakeCard("shield_wall", u8"盾牆推進", u8"獲得 6 點護甲並抽 1 張牌。", CardCategory::Defense, 1, 0);
+        card = MakeCard("shield_wall", u8"盾牆推進", u8"獲得 6 點護甲並抽 1 張牌。", CardCategory::Defense, 1, 0, 0, 1, TargetType::Self);
         card.armorGain = 6; card.drawCards = 1; SetUpgrade(card, u8"抽牌數 +1。", 0, 0, 1); result.push_back(card);
         card = MakeCard("field_medic", u8"戰地急救", u8"恢復 12 點生命。", CardCategory::Defense, 1, 0, 0, 1, TargetType::Self);
         card.healing = 12; SetUpgrade(card, u8"治療 +5。", 0); card.upgrade.healingDelta = 5; result.push_back(card);

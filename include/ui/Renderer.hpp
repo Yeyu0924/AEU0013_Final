@@ -25,6 +25,7 @@ bool InitializeRenderer(int fontSize = 24);
 void ShutdownRenderer();
 const Font& RendererFont();
 
+void DrawTacticalBackground();
 void DrawPanel(Rectangle bounds, bool highlighted = false);
 bool DrawButton(Rectangle bounds, const char* label, bool enabled = true);
 void DrawHealthArmorBar(Rectangle bounds, int hp, int maxHp, int armor, int maxArmor);

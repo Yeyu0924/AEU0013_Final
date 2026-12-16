@@ -64,6 +64,7 @@ void App::Run() {
         HandleInput();
         BeginDrawing();
         ClearBackground(Theme::Background);
+        DrawTacticalBackground();
         Draw();
         EndDrawing();
     }

@@ -67,7 +67,9 @@ bool ValidateGameData(std::string* error) {
         if (card.apCost < 0 || card.ammoCost < 0 || card.hits < 1 || card.damage < 0 ||
             card.statusDuration < 0 || card.price <= 0 || upgraded.apCost < 0 ||
             upgraded.ammoCost < 0 || upgraded.hits < 1 || upgraded.damage < 0 ||
-            upgraded.healing < 0) {
+            upgraded.healing < 0 ||
+            (card.damage == 0 && (card.armorGain > 0 || card.healing > 0 || card.reloadFull) &&
+             card.target != TargetType::Self)) {
             return fail("card has invalid base or upgraded values: " + card.id);
         }
     }

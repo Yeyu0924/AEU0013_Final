@@ -84,6 +84,12 @@ void TestDataAndDeck() {
             "card upgrade should succeed once only");
     Require(GetEffectiveCardDef(*rifle, upgraded.upgraded).damage == rifle->damage + 3,
             "upgraded card values were not applied");
+    for (const char* selfCardId : {"field_brace", "tactical_cover", "barricade",
+                                   "shield_wall", "field_medic", "last_stand"}) {
+        const CardDef* selfCard = GetCardDef(selfCardId);
+        Require(selfCard != nullptr && selfCard->target == TargetType::Self,
+                std::string("self-use card must not require an enemy target: ") + selfCardId);
+    }
 
     std::vector<CardInstance> first = CreateStarterDeck(ClassId::Assault);
     std::vector<CardInstance> second = first;
@@ -460,6 +466,25 @@ void TestCombat() {
         Require(engine.PlayCard(state, 0, 0, rng) == CombatActionResult::Invalid,
                 "cards cannot be played outside the player turn");
         Require(!engine.SelectCard(state, 0), "SelectCard must fail outside the player turn");
+    }
+
+    // --- Self-use healing and armor cards require no enemy target. ---
+    {
+        GameState state = MakeCombatTestState();
+        Rng rng("combat-self-card-test");
+        engine.StartCombat(state, NodeType::Combat, rng);
+        state.combat.enemies = {MakeTestEnemy("rifleman")};
+        state.combat.pile.hand = {{1U, "field_medic", false}};
+        state.player.hp = 50;
+        Require(engine.PlayCard(state, 0U, 999U, rng) == CombatActionResult::CardPlayed &&
+                    state.player.hp == 62,
+                "self-healing cards must resolve without selecting an enemy");
+
+        state.combat.pile.hand = {{2U, "field_brace", false}};
+        state.player.armor = 0;
+        Require(engine.PlayCard(state, 0U, 999U, rng) == CombatActionResult::CardPlayed &&
+                    state.player.armor == 7,
+                "self-armor cards must resolve without selecting an enemy");
     }
 
     // --- Damage math: base damage, armor, pierce, ArmorBreak, crit, multi-hit, Suppressed. ---

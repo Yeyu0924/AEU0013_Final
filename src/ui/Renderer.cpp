@@ -195,6 +195,8 @@ std::set<int> BuildRequiredCodepoints() {
         u8"\u5546\u555F\u5668\u56DE\u57F7\u5806\u5831\u589E\u58D3\u591A\u5929\u5931\u59CB\u5B57\u5B58\u5B89\u5B8C\u5B98\u5B9A\u5BB3\u5C11\u5C1A\u5C4B\u5DF2\u5E02\u5E97\u5EA6\u5EAB\u5EFA\u5F0F\u5F35\u5F37\u5F48\u5F8C\u5F97\u5FA9\u5FC3\u5FC5\u5FEB\u614B\u6210\u6216\u6230\u6240\u624B\u6253\u627E\u62BD\u6307\u63A2\u63D2\u63DB\u63EE\u63F4\u64C1\u64C7\u64CA\u64CB\u653B\u653E\u6548\u6557\u6574\u6575\u6578\u6583\u6587\u6599\u65B0\u65B9\u65E5\u6642\u66B4\u6700\u6703\u6709\u672A\u672C\u675F\u677F\u67B6\u683C\u68B0\u68C4\u69B4\u69CD\u6A5F\u6A94\u6AA2\u6B04\u6B21\u6B62\u6B64\u6B66\u6B78\u6BCD\u6BCF\u6C38\u6C92\u6D41\u6D88\u6E2C"
         u8"\u6EFF\u6F70\u706B\u7070\u7121\u724C\u7279\u72C0\u72FC\u734E\u7372\u73FE\u751F\u7528\u7532\u7559\u756B\u7642\u767C\u7684\u7686\u76EE\u76F2\u77E5\u7834\u78BA\u793A\u79A6\u79FB\u7A7A\u7ACB\u7B97\u7BC0\u7C21\u7CBE\u7D1A\u7D22\u7D2E\u7D42\u7D44\u7D50\u7D66\u7D93\u7DDA\u7E7C\u7E8C\u7F44\u7F6E\u8017\u80CC\u80FD\u81F3\u81F4\u8207\u82F1\u83C1\u84C4\u85E5\u8840\u884C\u8853\u88AB\u88DC\u88DD\u8907\u8996\u8A66\u8A8C\u8A8D\u8ACB\u8B77\u8CA8\u8CBB\u8CC7\u8CE6\u8D70\u8D77\u8DEF\u8DF3\u8ECD\u8F09\u8F38\u8FD1\u8FD4\u901F\u9032\u904E\u9063\u9078\u907F\u914D\u91AB\u91CD\u91D1\u9322\u9583\u9589\u958B\u95DC\u9632\u9650\u9663\u9664\u968A\u96A8\u96E2\u96F6\u975C\u9762\u97F3\u9805\u9808\u986F\u990A\u9A57\u9B25\u9DF9\u9ED1\u9EDE\uFF01\uFF08\uFF09\uFF0C\uFF1A\uFF1B";
     AppendUtf8Codepoints(uiText, codepoints);
+    AppendUtf8Codepoints(u8"雙擊進入目標模式直接點擊敵人選擇目標施放於自己全體敵方傷害治療護甲彈藥不足雙擊卡牌",
+                         codepoints);
 
     for (const ClassDef& value : GetClassDefs()) {
         AppendUtf8Codepoints(value.name, codepoints);
@@ -343,17 +345,45 @@ const Font& RendererFont() {
     return fallback;
 }
 
+void DrawTacticalBackground() {
+    const float width = static_cast<float>(GetScreenWidth());
+    const float height = static_cast<float>(GetScreenHeight());
+    DrawRectangleGradientV(0, 0, static_cast<int>(width), static_cast<int>(height),
+                           Color{7, 12, 18, 255}, Color{13, 22, 29, 255});
+    const Color grid = {63, 112, 132, 22};
+    for (float x = 30.0f; x < width; x += 48.0f) {
+        DrawLineEx({x, 0.0f}, {x, height}, 1.0f, grid);
+    }
+    for (float y = 28.0f; y < height; y += 48.0f) {
+        DrawLineEx({0.0f, y}, {width, y}, 1.0f, grid);
+    }
+    DrawRectangleGradientH(0, 0, static_cast<int>(width), 4,
+                           Theme::Green, Fade(Theme::Cyan, 0.35f));
+    DrawCircleLines(static_cast<int>(width - 72.0f), 74, 42.0f,
+                    Color{72, 131, 147, 30});
+    DrawCircleLines(static_cast<int>(width - 72.0f), 74, 26.0f,
+                    Color{72, 131, 147, 24});
+}
+
 void DrawPanel(Rectangle bounds, bool highlighted) {
-    DrawRectangleRec(bounds, highlighted ? Theme::PanelRaised : Theme::Panel);
-    DrawRectangleLinesEx(bounds, 1.0f, highlighted ? Theme::Cyan : Theme::Border);
+    const float roundness = 0.06f;
+    DrawRectangleRounded({bounds.x + 2.0f, bounds.y + 3.0f, bounds.width, bounds.height},
+                         roundness, 6, Color{0, 0, 0, 72});
+    DrawRectangleRounded(bounds, roundness, 6, highlighted ? Theme::PanelRaised : Theme::Panel);
+    DrawRectangleRec({bounds.x + 5.0f, bounds.y + 1.0f, std::max(0.0f, bounds.width - 10.0f), 2.0f},
+                     highlighted ? Theme::Green : Color{56, 189, 248, 64});
+    DrawRectangleRoundedLinesEx(bounds, roundness, 6, highlighted ? 1.6f : 1.0f,
+                                highlighted ? Theme::Cyan : Theme::Border);
 }
 
 bool DrawButton(Rectangle bounds, const char* label, bool enabled) {
     const bool hovered = enabled && HitboxHovered(bounds);
     const Color fill = !enabled ? Theme::Panel
         : (hovered ? Theme::PanelRaised : Theme::Panel);
-    DrawRectangleRec(bounds, fill);
-    DrawRectangleLinesEx(bounds, hovered ? 2.0f : 1.0f,
+    DrawRectangleRounded({bounds.x + 1.0f, bounds.y + 2.0f, bounds.width, bounds.height},
+                         0.1f, 6, Color{0, 0, 0, 90});
+    DrawRectangleRounded(bounds, 0.1f, 6, fill);
+    DrawRectangleRoundedLinesEx(bounds, 0.1f, 6, hovered ? 2.0f : 1.0f,
                          !enabled ? Theme::Border : (hovered ? Theme::Green : Theme::Border));
 
     if (label != nullptr) {
