@@ -4,6 +4,8 @@
 
 #include <raylib.h>
 
+#include <string>
+
 namespace pz {
 
 namespace Theme {
@@ -31,5 +33,24 @@ void DrawNodeIcon(NodeType type, Vector2 center, float size, Color tint = WHITE)
 bool HitboxContains(Rectangle bounds, Vector2 point);
 bool HitboxHovered(Rectangle bounds);
 bool HitboxClicked(Rectangle bounds, int mouseButton = MOUSE_BUTTON_LEFT);
+
+enum class FloatingTextType {
+    Damage,
+    Critical,
+    Block,
+    Heal
+};
+
+void triggerScreenShake(float intensity, float duration);
+void triggerHitFlash(Rectangle area, float duration = 0.18f);
+void triggerMuzzleFlash(Vector2 start, Vector2 target, float duration = 0.11f);
+void addFloatingText(const std::string& text, Vector2 position, FloatingTextType type);
+Vector2 getShakeOffset();
+void updateFX(float dt);
+void drawFX();
+
+float Lerp(float start, float end, float amount);
+float EaseOutCubic(float amount);
+float EaseInOutCubic(float amount);
 
 } // namespace pz

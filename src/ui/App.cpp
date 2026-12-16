@@ -6,6 +6,7 @@
 #include "engine/CombatEngine.hpp"
 #include "engine/DagMap.hpp"
 #include "engine/DeckEngine.hpp"
+#include "engine/Sound.hpp"
 #include "ui/CombatView.hpp"
 #include "ui/MapView.hpp"
 #include "ui/Renderer.hpp"
@@ -50,6 +51,7 @@ bool IsValidSeed(const std::string& seed) {
 bool App::Initialize() {
     InitializeRenderer(24);
     LoadSettings(state_.audio);
+    Sound::init(state_.audio);
     RefreshContinueAvailability();
     initialized_ = true;
     return true;
@@ -58,6 +60,7 @@ bool App::Initialize() {
 void App::Run() {
     if (!initialized_) return;
     while (!WindowShouldClose()) {
+        updateFX(GetFrameTime());
         HandleInput();
         BeginDrawing();
         ClearBackground(Theme::Background);
@@ -68,6 +71,7 @@ void App::Run() {
 
 void App::Shutdown() {
     if (!initialized_) return;
+    Sound::shutdown();
     ShutdownRenderer();
     initialized_ = false;
 }
@@ -127,6 +131,7 @@ void App::Draw() {
         DrawLabel(notice_, {32.0f, static_cast<float>(GetScreenHeight()) - 42.0f},
                   16.0f, Theme::Amber);
     }
+    drawFX();
 }
 
 void App::DrawMainMenu() {
@@ -137,7 +142,10 @@ void App::DrawMainMenu() {
     DrawLabel("SEED", {36.0f, 112.0f}, 16.0f, Theme::Amber);
     const Rectangle seedBounds{96.0f, 101.0f, 300.0f, 42.0f};
     const bool seedHovered = HitboxHovered(seedBounds);
-    if (seedHovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) seedInputFocused_ = true;
+    if (seedHovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        Sound::play(SoundEvent::UiClick);
+        seedInputFocused_ = true;
+    }
     DrawPanel(seedBounds, seedInputFocused_ || seedHovered);
     DrawLabel(seedInput_.empty() ? "TYPE SEED" : seedInput_,
               {seedBounds.x + 12.0f, seedBounds.y + 9.0f}, 19.0f,
@@ -166,6 +174,7 @@ void App::DrawMainMenu() {
         const bool selected = classDef.id == selectedClass_;
         const bool hovered = HitboxHovered(cardBounds);
         if (hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            Sound::play(SoundEvent::UiClick);
             selectedClass_ = classDef.id;
             seedInputFocused_ = false;
         }
@@ -466,6 +475,7 @@ void App::CompleteCurrentNode() {
 }
 
 void App::HandleCombatVictory() {
+    Sound::play(SoundEvent::Victory);
     const MapNode* node = FindMapNode(state_.map, state_.map.currentNodeId);
     const NodeType type = node != nullptr ? node->type : NodeType::Combat;
 

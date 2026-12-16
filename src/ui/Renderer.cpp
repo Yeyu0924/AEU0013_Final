@@ -1,5 +1,7 @@
 ﻿#include "ui/Renderer.hpp"
 
+#include "engine/Sound.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -24,6 +26,34 @@ const Color MutedText = {139, 155, 176, 255};
 namespace {
 Font gFont{};
 bool gFontLoaded = false;
+
+struct TimedRectangle {
+    Rectangle bounds;
+    float elapsed = 0.0f;
+    float duration = 0.0f;
+};
+
+struct TimedStreak {
+    Vector2 start;
+    Vector2 target;
+    float elapsed = 0.0f;
+    float duration = 0.0f;
+};
+
+struct FloatingText {
+    std::string text;
+    Vector2 position;
+    FloatingTextType type = FloatingTextType::Damage;
+    float elapsed = 0.0f;
+    float duration = 0.9f;
+};
+
+std::vector<TimedRectangle> gHitFlashes;
+std::vector<TimedStreak> gMuzzleFlashes;
+std::vector<FloatingText> gFloatingTexts;
+float gShakeIntensity = 0.0f;
+float gShakeElapsed = 0.0f;
+float gShakeDuration = 0.0f;
 
 std::vector<int> BuildCommonCodepoints() {
     std::vector<int> codepoints;
@@ -149,7 +179,9 @@ bool DrawButton(Rectangle bounds, const char* label, bool enabled) {
         DrawTextEx(font, label, position, fontSize, 1.0f,
                    enabled ? Theme::Text : Theme::MutedText);
     }
-    return hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    const bool clicked = hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (clicked) Sound::play(SoundEvent::UiClick);
+    return clicked;
 }
 
 void DrawHealthArmorBar(Rectangle bounds, int hp, int maxHp, int armor, int maxArmor) {
@@ -229,6 +261,109 @@ bool HitboxHovered(Rectangle bounds) {
 
 bool HitboxClicked(Rectangle bounds, int mouseButton) {
     return HitboxHovered(bounds) && IsMouseButtonPressed(mouseButton);
+}
+
+void triggerScreenShake(float intensity, float duration) {
+    if (!std::isfinite(intensity) || !std::isfinite(duration) || intensity <= 0.0f || duration <= 0.0f) return;
+    gShakeIntensity = std::clamp(std::max(gShakeIntensity, intensity), 0.0f, 40.0f);
+    gShakeDuration = std::max(gShakeDuration, duration);
+    gShakeElapsed = 0.0f;
+}
+
+void triggerHitFlash(Rectangle area, float duration) {
+    if (!std::isfinite(duration) || duration <= 0.0f) return;
+    if (gHitFlashes.size() >= 64U) gHitFlashes.erase(gHitFlashes.begin());
+    gHitFlashes.push_back({area, 0.0f, duration});
+}
+
+void triggerMuzzleFlash(Vector2 start, Vector2 target, float duration) {
+    if (!std::isfinite(duration) || duration <= 0.0f) return;
+    if (gMuzzleFlashes.size() >= 64U) gMuzzleFlashes.erase(gMuzzleFlashes.begin());
+    gMuzzleFlashes.push_back({start, target, 0.0f, duration});
+}
+
+void addFloatingText(const std::string& text, Vector2 position, FloatingTextType type) {
+    if (text.empty()) return;
+    if (gFloatingTexts.size() >= 128U) gFloatingTexts.erase(gFloatingTexts.begin());
+    gFloatingTexts.push_back({text, position, type, 0.0f, type == FloatingTextType::Critical ? 1.05f : 0.9f});
+}
+
+Vector2 getShakeOffset() {
+    if (gShakeDuration <= 0.0f || gShakeElapsed >= gShakeDuration) return {0.0f, 0.0f};
+    const float remaining = std::clamp(1.0f - gShakeElapsed / gShakeDuration, 0.0f, 1.0f);
+    const float envelope = remaining * remaining;
+    const float time = gShakeElapsed * 57.0f;
+    return {std::sin(time * 1.73f) * gShakeIntensity * envelope,
+            std::cos(time * 2.11f) * gShakeIntensity * envelope};
+}
+
+void updateFX(float dt) {
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
+    dt = std::min(dt, 0.25f);
+    if (gShakeDuration > 0.0f) {
+        gShakeElapsed += dt;
+        if (gShakeElapsed >= gShakeDuration) {
+            gShakeElapsed = 0.0f;
+            gShakeDuration = 0.0f;
+            gShakeIntensity = 0.0f;
+        }
+    }
+    for (TimedRectangle& flash : gHitFlashes) flash.elapsed += dt;
+    for (TimedStreak& streak : gMuzzleFlashes) streak.elapsed += dt;
+    for (FloatingText& floating : gFloatingTexts) floating.elapsed += dt;
+    gHitFlashes.erase(std::remove_if(gHitFlashes.begin(), gHitFlashes.end(),
+        [](const TimedRectangle& flash) { return flash.elapsed >= flash.duration; }), gHitFlashes.end());
+    gMuzzleFlashes.erase(std::remove_if(gMuzzleFlashes.begin(), gMuzzleFlashes.end(),
+        [](const TimedStreak& streak) { return streak.elapsed >= streak.duration; }), gMuzzleFlashes.end());
+    gFloatingTexts.erase(std::remove_if(gFloatingTexts.begin(), gFloatingTexts.end(),
+        [](const FloatingText& floating) { return floating.elapsed >= floating.duration; }), gFloatingTexts.end());
+}
+
+void drawFX() {
+    for (const TimedRectangle& flash : gHitFlashes) {
+        const float progress = std::clamp(flash.elapsed / flash.duration, 0.0f, 1.0f);
+        DrawRectangleRec(flash.bounds, Fade(Theme::Red, (1.0f - progress) * 0.48f));
+    }
+
+    for (const TimedStreak& streak : gMuzzleFlashes) {
+        const float progress = std::clamp(streak.elapsed / streak.duration, 0.0f, 1.0f);
+        const float alpha = 1.0f - progress;
+        DrawLineEx(streak.start, streak.target, 6.0f * alpha, Fade(Theme::Amber, alpha));
+        DrawLineEx(streak.start, streak.target, 2.0f * alpha, Fade(WHITE, alpha));
+        DrawCircleV(streak.target, 3.0f * alpha, Fade(WHITE, alpha));
+    }
+
+    for (const FloatingText& floating : gFloatingTexts) {
+        const float progress = std::clamp(floating.elapsed / floating.duration, 0.0f, 1.0f);
+        Color color = Theme::Red;
+        float size = 21.0f;
+        switch (floating.type) {
+            case FloatingTextType::Damage: color = Theme::Red; break;
+            case FloatingTextType::Critical: color = Theme::Amber; size = 28.0f; break;
+            case FloatingTextType::Block: color = Theme::Cyan; break;
+            case FloatingTextType::Heal: color = Theme::Green; break;
+        }
+        const float rise = EaseOutCubic(progress) * 48.0f;
+        const Vector2 position{floating.position.x, floating.position.y - rise};
+        DrawTextEx(RendererFont(), floating.text.c_str(), position, size, 1.0f,
+                   Fade(color, 1.0f - progress));
+    }
+}
+
+float Lerp(float start, float end, float amount) {
+    return start + (end - start) * std::clamp(amount, 0.0f, 1.0f);
+}
+
+float EaseOutCubic(float amount) {
+    const float t = std::clamp(amount, 0.0f, 1.0f);
+    const float inverse = 1.0f - t;
+    return 1.0f - inverse * inverse * inverse;
+}
+
+float EaseInOutCubic(float amount) {
+    const float t = std::clamp(amount, 0.0f, 1.0f);
+    return t < 0.5f ? 4.0f * t * t * t
+                    : 1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) * 0.5f;
 }
 
 } // namespace pz
